@@ -22,6 +22,12 @@ DB_PATH = os.environ.get("CW_DB_PATH", os.path.join(APP_DIR, "cw_data.db"))
 # sync containers that write to cw_data.db.
 MEMORIES_DB_PATH = os.path.join(os.path.dirname(DB_PATH), "agent_memories.db")
 
+# Settings likewise: a save from Admin → Settings must never wait on a sync
+# holding the cw_data.db write lock. Also keeps credentials out of the file
+# the agent queries.
+SETTINGS_DB_PATH = os.environ.get(
+    "SETTINGS_DB_PATH", os.path.join(os.path.dirname(DB_PATH), "app_settings.db"))
+
 # ── Query limits ──────────────────────────────────────────────────────────────
 
 MAX_ROWS = 50

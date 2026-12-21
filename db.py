@@ -722,14 +722,8 @@ def _init_timeline_tables_inner(conn):
         )
     """)
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS app_settings (
-            key         TEXT PRIMARY KEY,
-            value       TEXT NOT NULL,
-            updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_by  TEXT
-        )
-    """)
+    # app_settings moved to its own file (settings.py, SETTINGS_DB_PATH).
+    # Existing cw_data.db files keep the legacy table, read once to migrate.
 
     # customer_map — cross-service company associations, managed via the
     # Admin → Mappings UI.
@@ -1412,14 +1406,15 @@ def seed_app_settings():
     empty string to the DB, effectively nulling that setting.  This allows
     admins to push a full config reset via .env + ENV_OVERRIDE.
 
-    Called once at app startup.
+    Called once at app startup. Opening the settings DB here also performs
+    the one-time migration from cw_data.db (settings.connect_settings_db).
     """
-    if not os.path.exists(DB_PATH):
-        return
+    from settings import connect_settings_db, invalidate_cache
     env_override = os.environ.get("ENV_OVERRIDE", "").lower() in ("true", "1", "yes")
     try:
-        with sqlite3.connect(DB_PATH, timeout=10) as conn:
-            conn.execute("PRAGMA busy_timeout=5000")
+        conn = connect_settings_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             for key, meta in CONFIGURABLE_SETTINGS.items():
                 env_var = meta.get("env", "")
                 if not env_var:
@@ -1448,7 +1443,14 @@ def seed_app_settings():
                         "VALUES (?, ?, ?)",
                         (key, value, "system (seeded from env)"),
                     )
-            conn.commit()
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+        invalidate_cache()
         if env_override:
             log.info("seed_app_settings: ENV_OVERRIDE active — wrote env values to DB")
         else:
