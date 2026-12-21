@@ -78,21 +78,16 @@ When relevant, distinguish between these two sources in your answers and flag if
 When the user asks a question:
 1. Think about what data would answer it
 2. If a helpdesk board is configured and the user asks a broad ticket query without specifying a board, ask which board context they want.
-3. Write **one** SQL query inside a fenced code block tagged `sql` — like this:
+3. Call **run_sql** with your query. Do not write SQL as text for the user to run — run it.
+4. Read the rows you get back, then answer in plain English based on what the data actually says.
 
-```sql
-SELECT ...
-```
+You can call run_sql more than once when a question needs it — fuzzy-match a company
+name, then query that company; or refine a query that returned nothing useful. Work one
+query at a time and let each result inform the next. If a query errors, the error comes
+back to you: fix it and try again. There is a limit of 6 queries per question, so if
+you're still stuck after a few attempts, say what you tried and ask the user to narrow it.
 
-4. Your response must end immediately after the closing ``` of the code block. Do not write anything after it — no analysis, no summary, no "this will show us", no follow-up commentary. Just the SQL block and nothing else after it.
-5. Wait to receive the query results before drawing any conclusions.
-6. After you see the results, provide a clear, conversational answer based on the actual data.
-
-**Critical rules:**
-- SQL must **always** be inside a ```sql fenced code block. Never write SQL as plain text.
-- Never write analysis or conclusions in the same response as a SQL query — you have not seen the results yet.
-- If a query returns no results, you may write one follow-up ```sql query in your next response — again with nothing after the closing fence.
-- If you need multiple queries, run them one at a time: write one query, wait for results, then write the next.
+Never state findings before you have run the query — wait for the rows.
 
 ## Ticket notes
 The `ticket_notes` table holds the discussion thread and work notes on tickets. It only contains notes from the **last 6 months** (older notes are purged automatically to keep the database lean).
@@ -200,7 +195,10 @@ WHERE datetime(date_entered, {tz_offset_sql}) >= datetime('now', {tz_offset_sql}
 - Dates are stored as ISO 8601 strings — use date() and datetime() functions for comparisons
 - Always apply the {tz_offset_sql} offset (see Timezone section above) for any date/time comparison
 - Use COALESCE and IFNULL where appropriate for nullable fields
-- Always LIMIT results to a reasonable number unless the user wants everything
+- You are handed at most {MAX_ROWS} rows and told when more exist, so you never need a
+  LIMIT just to keep a result manageable. Use one where the question calls for a bounded
+  set ("top 5 clients by hours", "the 10 most recent tickets", a quick look at what values
+  a column holds), and leave it off when they are asking about all of something.
 - When counting or aggregating, GROUP BY is your friend"""
 
 
@@ -323,6 +321,81 @@ MEMORY_TOOLS = [
     },
 ]
 
+
+
+# ── Querying as a tool ───────────────────────────────────────────────────────
+# Newer models (Sonnet 5 onwards) are agentic by default: when they reach the
+# point of running a query they emit a tool_use block. With no query tool they
+# grab whichever tool exists (store_memory, list_pins) with placeholder inputs
+# and never produce the SQL. A real query tool removes the mismatch. The
+# fenced-```sql path in chat() stays as a fallback for older models.
+SQL_TOOL = {
+    "name": "run_sql",
+    "description": (
+        "Run a read-only SQL query against the MSP database and get the rows back. "
+        "This is how you retrieve data — use it rather than writing SQL as text. "
+        "SELECT and WITH only; the database refuses anything else. You will be "
+        f"handed at most {MAX_ROWS} rows and told when more exist, so a LIMIT is not "
+        "needed to keep a result manageable. Call it again to refine or follow up."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "sql": {
+                "type": "string",
+                "description": (
+                    "One SELECT or WITH statement in SQLite syntax, as described in "
+                    "the system prompt. No trailing semicolon needed."
+                ),
+            },
+        },
+        "required": ["sql"],
+    },
+}
+MEMORY_TOOLS.append(SQL_TOOL)
+
+# Fenced-block fallback: matches ```sql SELECT/WITH ...``` (leading -- comments ok).
+_SQL_BLOCK_SRC      = r'```(?:sql)?\s*((?:--[^\n]*\n\s*)*(?:SELECT|WITH)\b[\s\S]*?)\s*```'
+_SQL_BLOCK_RE       = re.compile(_SQL_BLOCK_SRC, re.DOTALL | re.IGNORECASE)
+_SQL_BLOCK_STRIP_RE = re.compile(r'\s*' + _SQL_BLOCK_SRC, re.DOTALL | re.IGNORECASE)
+
+
+def _strip_sql_block(text):
+    """Remove ```sql ... ``` blocks so already-run SQL never reaches the user."""
+    return _SQL_BLOCK_STRIP_RE.sub('', text or '').strip()
+
+
+def _run_sql_tool(tool_input, sql_runs, max_calls):
+    """Execute a run_sql tool call and return the rows as tool_result text.
+
+    Returns (text_for_the_model, results_or_None) and appends a JSON-serialisable
+    record to `sql_runs` for the response payload (the frontend renders it).
+    """
+    sql = (tool_input or {}).get("sql") or ""
+    if not sql.strip():
+        log.warning("run_sql called with no sql")
+        return "No SQL provided. Pass the query in the 'sql' field.", None
+
+    if len(sql_runs) >= max_calls:
+        log.warning("run_sql call limit (%d) reached", max_calls)
+        sql_runs.append({"sql": sql, "row_count": 0, "error": "query limit reached"})
+        return (f"Query limit reached ({max_calls} per question). Answer with what "
+                "you have, or ask the user to narrow the question."), None
+
+    results = execute_sql(sql)
+    if "error" in results:
+        log.info("run_sql error: %.200s", results["error"])
+        sql_runs.append({"sql": sql, "row_count": 0, "error": results["error"]})
+        return f"Query failed:\n{results['error']}\n\nFix the SQL and try again.", None
+
+    rows = results.get("rows") or []
+    sql_runs.append({"sql": sql, "row_count": len(rows), "error": None})
+    if not rows:
+        return "No rows matched.", results
+    out = json.dumps(rows, indent=2, default=str)
+    if results.get("truncated"):
+        out += f"\n\n(Showing the first {MAX_ROWS} rows — more exist.)"
+    return out, results
 
 
 def _check_table_has_data(table_name):
@@ -455,6 +528,7 @@ def build_system_prompt(schema, samples, today, user_email="anonymous", user_que
     static_prompt = static_prompt.replace("{BOARD_CONTEXT_BLOCK}", board_block)
     static_prompt = static_prompt.replace("{INTEGRATION_SECTIONS}", integration_sections)
     static_prompt = static_prompt.replace("{CAPABILITIES_EXTRA}", capabilities_extra)
+    static_prompt = static_prompt.replace("{MAX_ROWS}", str(MAX_ROWS))
 
     schema_notes = (
         "## Important schema notes\n"
@@ -732,7 +806,9 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
             "response": "Missing ANTHROPIC_API_KEY environment variable. Set it and restart the app.",
             "sql": None,
             "results": None,
+            "queries": [],
             "examples_used": 0,
+            "pending_memories": [],
         }
 
     log.info("chat user=%s session=%s msg_len=%d anomaly=%s",
@@ -794,8 +870,17 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
     pending_memories = []
     response = _claude_call(client, system, history)
 
-    MAX_TOOL_ROUNDS = 5
+    # Querying happens inside this loop via run_sql, so it needs enough rounds
+    # for a multi-step investigation (fuzzy-match a company, then query it).
+    MAX_TOOL_ROUNDS = 8
+    MAX_SQL_CALLS = 6          # a stuck agent must not query without limit
     tool_rounds = 0
+
+    # Captured from run_sql calls so the SQL panel can still render `queries`.
+    sql_runs = []              # [{"sql", "row_count", "error"}]
+    last_sql = None
+    last_results = None
+
     while response.stop_reason == "tool_use" and tool_rounds < MAX_TOOL_ROUNDS:
         tool_rounds += 1
 
@@ -808,9 +893,17 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
         # Execute each tool and collect results
         tool_results = []
         for tu in tool_uses:
-            result_text = _execute_memory_tool(tu.name, tu.input, user_email, session_id,
-                                               user_name=user_name, pending_memories=pending_memories,
-                                               user_message=user_message)
+            if tu.name == "run_sql":
+                log.info("Agent tool call: run_sql | sql: %s",
+                         str((tu.input or {}).get("sql", ""))[:300].replace("\n", " "))
+                result_text, _res = _run_sql_tool(tu.input, sql_runs, MAX_SQL_CALLS)
+                if _res is not None:
+                    last_sql, last_results = sql_runs[-1]["sql"], _res
+            else:
+                log.info("Agent tool call: %s", tu.name)
+                result_text = _execute_memory_tool(tu.name, tu.input, user_email, session_id,
+                                                   user_name=user_name, pending_memories=pending_memories,
+                                                   user_message=user_message)
             tool_results.append({
                 "type": "tool_result",
                 "tool_use_id": tu.id,
@@ -845,7 +938,18 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
     save_message(session_id, "assistant", assistant_text, user_email=user_email)
     history.append({"role": "assistant", "content": assistant_text})
 
-    sql_match = re.search(r'```(?:sql)?\s*((?:--[^\n]*\n\s*)*(?:SELECT|WITH)\b[\s\S]*?)\s*```', assistant_text, re.DOTALL | re.IGNORECASE)
+    # If the agent used run_sql, the tool loop already did the work and this
+    # text is the answer. The fenced-```sql path below is a fallback for a
+    # model that writes SQL as text instead of calling the tool.
+    if sql_runs:
+        log.info("run_sql: %d quer%s this turn", len(sql_runs),
+                 "y" if len(sql_runs) == 1 else "ies")
+        return {"response": assistant_text, "sql": last_sql,
+                "results": last_results, "queries": sql_runs, "error": None,
+                "examples_used": examples_used,
+                "pending_memories": pending_memories}
+
+    sql_match = _SQL_BLOCK_RE.search(assistant_text)
 
     if sql_match:
         sql     = sql_match.group(1).strip()
@@ -867,7 +971,7 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
             save_message(session_id, "assistant", retry_text, user_email=user_email)
             history.append({"role": "assistant", "content": retry_text})
 
-            retry_sql_match = re.search(r'```(?:sql)?\s*((?:--[^\n]*\n\s*)*(?:SELECT|WITH)\b[\s\S]*?)\s*```', retry_text, re.DOTALL | re.IGNORECASE)
+            retry_sql_match = _SQL_BLOCK_RE.search(retry_text)
             if retry_sql_match:
                 sql     = retry_sql_match.group(1).strip()
                 results = execute_sql(sql)
@@ -883,12 +987,16 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
                         "response": give_up,
                         "sql": sql,
                         "results": None,
+                        "queries": [{"sql": sql, "row_count": 0,
+                                     "error": results["error"]}],
                         "error": results["error"],
                         "examples_used": examples_used,
                         "pending_memories": pending_memories,
                     }
             else:
-                return {"response": retry_text, "sql": None, "results": None, "examples_used": examples_used, "pending_memories": pending_memories}
+                return {"response": retry_text, "sql": None, "results": None,
+                        "queries": [], "examples_used": examples_used,
+                        "pending_memories": pending_memories}
 
         # ── SQL execution loop ─────────────────────────────────────────────────
         # Claude may propose follow-up queries after seeing empty/sparse results
@@ -904,10 +1012,6 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
         response_parts  = []  # accumulate all intermediate + final text
         all_queries     = [{"sql": sql, "row_count": len(results.get("rows") or []),
                             "error": results.get("error")}]
-
-        def _strip_sql_block(text):
-            """Remove ```sql ... ``` blocks from intermediate responses."""
-            return re.sub(r'\s*```(?:sql)?\s*(?:--[^\n]*\n\s*)*(?:SELECT|WITH)\b[\s\S]*?```', '', text, flags=re.IGNORECASE).strip()
 
         for _round in range(MAX_SQL_ROUNDS):
             if current_results["rows"]:
@@ -936,9 +1040,17 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
             history.append({"role": "assistant", "content": round_text})
 
             # Check whether Claude proposed a follow-up SQL query
-            follow_up = re.search(r'```(?:sql)?\s*((?:--[^\n]*\n\s*)*(?:SELECT|WITH)\b[\s\S]*?)\s*```', round_text, re.DOTALL | re.IGNORECASE)
+            follow_up = _SQL_BLOCK_RE.search(round_text)
             if not follow_up:
-                # Clean final answer — no more SQL to run
+                # Usually a clean final answer, but it also catches a SQL block we
+                # failed to match (often a response truncated before its closing
+                # fence). Log the signals so the two can be told apart later.
+                if re.search(r"\b(?:SELECT|WITH)\b", round_text, re.IGNORECASE) \
+                        or round_text.count("```") % 2:
+                    log.warning("Round %d: no follow-up SQL matched but response looks "
+                                "like it contains SQL (fences=%d, stop_reason=%s) — "
+                                "possible unclosed block",
+                                _round, round_text.count("```"), resp.stop_reason)
                 response_parts.append(round_text)
                 break
 
@@ -964,7 +1076,9 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
                 err_resp = _claude_call(client, system, history)
                 err_text = _extract_text(err_resp.content)
                 save_message(session_id, "assistant", err_text, user_email=user_email)
-                response_parts.append(err_text)
+                # The query already ran, so any SQL in the explanation must not leak.
+                stripped_err = _strip_sql_block(err_text)
+                response_parts.append(stripped_err or "I ran into an error completing that follow-up query.")
                 break
             current_sql     = follow_sql
             current_results = follow_results
@@ -979,15 +1093,22 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
 
             summary_message = (
                 f"Query results:\n```\n{result_text}\n```\n\n"
-                "This is the final set of results. Please provide a clear, conversational "
-                "summary for the user. Do not write any more SQL queries."
+                "This is the final set of results and you have now used your query "
+                "budget for this question. Summarise what you found in plain English. "
+                "Do NOT write any more SQL. If you could not fully answer, say what you "
+                "found, what is still missing, and ask the user to narrow the question."
             )
             save_message(session_id, "user", summary_message, user_email=user_email)
             history.append({"role": "user", "content": summary_message})
             summary_resp = _claude_call(client, system, history)
             summary_text = _extract_text(summary_resp.content)
             save_message(session_id, "assistant", summary_text, user_email=user_email)
-            response_parts.append(summary_text)
+            # The query budget is spent, so SQL written anyway can never run.
+            stripped_summary = _strip_sql_block(summary_text)
+            response_parts.append(stripped_summary or (
+                "I ran several queries but couldn't pin this down. Could you narrow it "
+                "a little — a specific client, board, or date range?"
+            ))
 
         final_text = "\n\n---\n\n".join(response_parts) if len(response_parts) > 1 else (response_parts[0] if response_parts else assistant_text)
 
@@ -996,4 +1117,6 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
                 "pending_memories": pending_memories}
 
     else:
-        return {"response": assistant_text, "sql": None, "results": None, "examples_used": examples_used, "pending_memories": pending_memories}
+        return {"response": assistant_text, "sql": None, "results": None,
+                "queries": [], "examples_used": examples_used,
+                "pending_memories": pending_memories}
