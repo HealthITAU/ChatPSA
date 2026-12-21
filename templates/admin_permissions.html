@@ -235,6 +235,7 @@
         @media (max-width: 768px) {
             .setting-row { grid-template-columns: 1fr; gap: 6px; }
             .setting-error { grid-column: 1; }
+            .setting-warning { grid-column: 1; }
         }
         .setting-label { font-size: 13px; font-weight: 600; }
         .setting-desc { font-size: 11px; color: var(--text-muted); margin-top: 3px; line-height: 1.4; }
@@ -265,6 +266,8 @@
         .setting-saved { font-size: 11px; color: var(--success); min-width: 80px; text-align: center; display: inline-block; }
         .setting-input.invalid { border-color: var(--danger, #ef4444); }
         .setting-error { font-size: 11px; color: var(--danger, #ef4444); margin-top: 3px; grid-column: 2; }
+        .setting-warning { font-size: 11px; color: var(--warning); margin-top: 3px; grid-column: 2; }
+        .setting-warning:empty { display: none; }
         .setting-auto-detected { font-size: 11px; color: var(--accent); margin-top: 3px; grid-column: 2; font-style: italic; }
         .setting-test { background: transparent; color: var(--accent); border: 1px solid var(--accent);
             border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
@@ -1398,6 +1401,7 @@
                     row += '<div class="setting-auto-detected">Auto-detected via Graph API</div>';
                 }
                 row += '<div class="setting-error" id="setting-err-' + s.key + '"></div>';
+                row += '<div class="setting-warning" id="setting-warn-' + s.key + '"></div>';
                 row += '</div>';
                 return row;
             }
@@ -1458,6 +1462,41 @@
             }
 
             settingsContainer.innerHTML = html;
+            checkTokenBudget();
+        }
+
+        // ── Claude 5+ token budget warning ──
+        // Claude 5 and later models think before answering, and that thinking
+        // counts against max_tokens. At 4096 it can use the whole budget and
+        // cut a tool call off mid-way, so warn (don't block) below 8192.
+        var MIN_TOKENS_FOR_THINKING = 8192;
+
+        function isThinkingModel(id) {
+            var m = /^claude-(?:sonnet|haiku|opus)-(\d+)/.exec(id || '');
+            return !!m && parseInt(m[1], 10) >= 5;
+        }
+
+        function checkTokenBudget() {
+            var modelEl = document.getElementById('setting-claude_model');
+            var tokensEl = document.getElementById('setting-claude_max_tokens');
+            if (!modelEl || !tokensEl) return;
+            var tokens = parseInt(tokensEl.value.trim(), 10);
+            var warn = isThinkingModel(modelEl.value.trim())
+                && !isNaN(tokens) && tokens < MIN_TOKENS_FOR_THINKING;
+            var msgs = {
+                claude_model: warn
+                    ? '⚠ Claude 5 models need Max response tokens of at least '
+                      + MIN_TOKENS_FOR_THINKING + ' (currently ' + tokens + ').'
+                    : '',
+                claude_max_tokens: warn
+                    ? '⚠ Claude 5 models think before answering, and that uses this budget. '
+                      + 'Set at least ' + MIN_TOKENS_FOR_THINKING + ' or answers may be cut off.'
+                    : ''
+            };
+            Object.keys(msgs).forEach(function(k) {
+                var el = document.getElementById('setting-warn-' + k);
+                if (el) el.textContent = msgs[k];
+            });
         }
 
         // ── Client-side validation ──
@@ -1496,6 +1535,8 @@
                 if (rules.choices && rules.choices.indexOf(v) === -1)
                     error = 'Must be one of: ' + rules.choices.join(', ') + '.';
             }
+
+            if (key === 'claude_model' || key === 'claude_max_tokens') checkTokenBudget();
 
             var errEl = document.getElementById('setting-err-' + key);
             if (error) {
