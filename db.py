@@ -1333,8 +1333,10 @@ CONFIGURABLE_SETTINGS = {
                                   "group": "Authentication"},
     # ── AI Model ─────────────────────────────────────────────────────────────
     "claude_model":              {"env": "CLAUDE_MODEL",              "label": "Claude model",                  "default": "claude-sonnet-4-6",
-                                  "description": "Anthropic model ID for the chat agent. Options: claude-sonnet-4-6, claude-haiku-4-5.",
-                                  "validate": {"type": "choice", "choices": ["claude-sonnet-4-6", "claude-haiku-4-5"]}},
+                                  "description": "Anthropic model ID for the chat agent. Options: claude-sonnet-5-5, claude-sonnet-5, claude-sonnet-4-6, claude-haiku-5-5, claude-haiku-4-5. "
+                                                 "Haiku is faster and cheaper; test it on your usual questions before switching.",
+                                  "validate": {"type": "choice", "choices": ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+                                                                             "claude-haiku-5-5", "claude-haiku-4-5"]}},
     "claude_max_tokens":         {"env": "CLAUDE_MAX_TOKENS",         "label": "Max response tokens",           "default": "4096",
                                   "description": "Maximum tokens in each Claude response. Higher values allow longer answers but increase cost.",
                                   "validate": {"type": "integer", "min": 100, "max": 32000}},

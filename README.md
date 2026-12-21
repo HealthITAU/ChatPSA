@@ -127,7 +127,7 @@ Set `ENV_OVERRIDE=true` to force all settings to read from env vars instead of t
 | `APP_PORT` | `5001` | Host port Docker maps to the container |
 | `APP_TZ_NAME` | `Australia/Brisbane` | IANA timezone name (handles DST automatically) |
 | `HELPDESK_BOARD` | `Help Desk` | Primary ConnectWise board name |
-| `CLAUDE_MODEL` | `claude-sonnet-4-6` | Anthropic model (`claude-sonnet-4-6` or `claude-haiku-4-5`) |
+| `CLAUDE_MODEL` | `claude-sonnet-4-6` | Anthropic model: `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-haiku-5-5` or `claude-haiku-4-5` |
 | `CLAUDE_MAX_TOKENS` | `4096` | Max tokens per AI response (100–32000) |
 | `TRENDS_EXCLUDE_COMPANIES` | | Companies to exclude from anomaly detection |
 | `FLASK_SECRET_KEY` | Auto-generated | Session cookie secret (auto-persisted if unset) |
