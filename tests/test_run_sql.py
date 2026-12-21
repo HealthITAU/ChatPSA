@@ -269,3 +269,17 @@ def test_conversational_reply_needs_no_query(drive):
     out = drive([Resp([text("Which board — reactive or proactive?")])])
     assert out["sql"] is None and out["queries"] == []
     assert PAYLOAD_KEYS <= set(out)
+
+
+# ── Text extraction with thinking blocks (Claude 5+) ─────────────────────────
+
+def test_extract_text_skips_thinking_blocks():
+    """Claude 5+ responses start with a thinking block that has no .text.
+    Analytics query themes read content[0].text and broke on these models."""
+    content = [Blk(type="thinking", thinking="Let me group these..."),
+               text('[{"theme_name": "Tickets"'), text(', "query_count": 3}]')]
+    assert agent._extract_text(content) == '[{"theme_name": "Tickets", "query_count": 3}]'
+
+
+def test_extract_text_of_thinking_only_response_is_empty():
+    assert agent._extract_text([Blk(type="thinking", thinking="...")]) == ""

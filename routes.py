@@ -12,7 +12,7 @@ from datetime import datetime
 from flask import (Blueprint, jsonify, render_template,
                    request, session, url_for)
 
-from agent import chat, ClaudeAPIError
+from agent import chat, ClaudeAPIError, _extract_text
 from memory_store import upsert_memory, update_memory, delete_memory
 from auth import api_login_required, check_all_features, feature_required, login_required
 from config import (APP_DIR, is_azure_enabled,
@@ -1011,7 +1011,9 @@ def api_analytics_themes():
         client = _anthropic.Anthropic(api_key=api_key)
         response = client.messages.create(
             model=get_setting("claude_model", "claude-sonnet-4-6"),
-            max_tokens=1024,
+            # Claude 5+ models think first and the thinking counts against this
+            # cap; 1024 could be used up before any JSON was written.
+            max_tokens=4096,
             system=(
                 "You are an analytics assistant for an MSP's internal chat tool. "
                 "Given a list of user queries with their frequency counts, group them "
@@ -1027,7 +1029,13 @@ def api_analytics_themes():
             ),
             messages=[{"role": "user", "content": f"Here are the user queries to categorise:\n\n{query_list}"}],
         )
-        raw = response.content[0].text.strip()
+        # Join the text blocks: with Claude 5+ the first block is thinking,
+        # which has no .text, so content[0].text raised AttributeError.
+        raw = _extract_text(response.content).strip()
+        if not raw:
+            log.warning("Theme generation returned no text (stop_reason=%s)",
+                        getattr(response, "stop_reason", "?"))
+            return jsonify({"ok": False, "error": "The AI returned no themes. Try again."}), 500
 
         # Parse JSON from response (handle markdown fences)
         import re as _re
