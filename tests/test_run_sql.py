@@ -45,14 +45,29 @@ def test_returns_rows_and_records_the_query(monkeypatch):
     out, res = agent._run_sql_tool({"sql": "SELECT 1"}, runs, 6)
     assert json.loads(out) == [{"id": 1}]
     assert res["rows"] == [{"id": 1}], "rows return separately, not inside the record"
-    assert runs == [{"sql": "SELECT 1", "row_count": 1, "error": None}]
+    assert runs == [{"sql": "SELECT 1", "row_count": 1, "error": None, "truncated": False}]
 
 
 def test_truncation_is_flagged_to_the_model(monkeypatch):
     monkeypatch.setattr(agent, "execute_sql",
                         lambda q: {"rows": [{"id": 1}], "row_count": 1, "truncated": True})
+    runs = []
+    out, _ = agent._run_sql_tool({"sql": "SELECT 1"}, runs, 6)
+    assert "PARTIAL RESULT" in out and "Do not present this as complete" in out
+    assert runs[0]["truncated"] is True, "the UI flags partial data from this"
+
+
+def test_timeout_error_suggests_aggregating_first(monkeypatch):
+    monkeypatch.setattr(agent, "execute_sql",
+                        lambda q: {"error": "Query timed out after 30 seconds. Try a more specific query."})
     out, _ = agent._run_sql_tool({"sql": "SELECT 1"}, [], 6)
-    assert "more exist" in out
+    assert "subquery or CTE" in out
+
+
+def test_other_errors_get_no_aggregation_hint(monkeypatch):
+    monkeypatch.setattr(agent, "execute_sql", lambda q: {"error": "no such column: nope"})
+    out, _ = agent._run_sql_tool({"sql": "SELECT nope"}, [], 6)
+    assert "subquery or CTE" not in out
 
 
 def test_empty_result_says_so(monkeypatch):
@@ -138,7 +153,8 @@ def test_single_query_populates_the_sql_panel(drive):
         [Resp([text("Let me look."), tool("run_sql", {"sql": "SELECT id FROM t"})], stop="tool_use"),
          Resp([text("You had 2 completed tickets: #101 and #102.")])],
         [ROWS])
-    assert out["queries"] == [{"sql": "SELECT id FROM t", "row_count": 2, "error": None}]
+    assert out["queries"] == [{"sql": "SELECT id FROM t", "row_count": 2, "error": None,
+                               "truncated": False}]
     assert out["sql"] == "SELECT id FROM t"
     assert "#101" in out["response"]
     json.dumps(out["queries"])

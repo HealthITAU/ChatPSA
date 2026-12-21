@@ -378,23 +378,42 @@ def _run_sql_tool(tool_input, sql_runs, max_calls):
 
     if len(sql_runs) >= max_calls:
         log.warning("run_sql call limit (%d) reached", max_calls)
-        sql_runs.append({"sql": sql, "row_count": 0, "error": "query limit reached"})
+        sql_runs.append({"sql": sql, "row_count": 0, "error": "query limit reached",
+                         "truncated": False})
         return (f"Query limit reached ({max_calls} per question). Answer with what "
                 "you have, or ask the user to narrow the question."), None
 
     results = execute_sql(sql)
     if "error" in results:
         log.info("run_sql error: %.200s", results["error"])
-        sql_runs.append({"sql": sql, "row_count": 0, "error": results["error"]})
-        return f"Query failed:\n{results['error']}\n\nFix the SQL and try again.", None
+        sql_runs.append({"sql": sql, "row_count": 0, "error": results["error"],
+                         "truncated": False})
+        hint = ""
+        if "timed out" in results["error"]:
+            # Situational hint: only seen when it matters, so it costs nothing
+            # in the always-on prompt. Usual cause: joining several detail
+            # tables per company multiplies rows before GROUP BY.
+            hint = ("\nIf the query joins several detail tables (tickets, time "
+                    "entries, users...), total each one per company in its own "
+                    "subquery or CTE and join the totals instead.")
+        return (f"Query failed:\n{results['error']}{hint}\n\n"
+                "Fix the SQL and try again."), None
 
     rows = results.get("rows") or []
-    sql_runs.append({"sql": sql, "row_count": len(rows), "error": None})
+    truncated = bool(results.get("truncated"))
+    sql_runs.append({"sql": sql, "row_count": len(rows), "error": None,
+                     "truncated": truncated})
     if not rows:
         return "No rows matched.", results
     out = json.dumps(rows, indent=2, default=str)
-    if results.get("truncated"):
-        out += f"\n\n(Showing the first {MAX_ROWS} rows — more exist.)"
+    if truncated:
+        # The old soft "(more exist)" was ignored in testing: the agent merged
+        # several capped results and presented them as complete. The UI also
+        # flags truncation, so this is not the only safeguard.
+        out += (f"\n\nPARTIAL RESULT: only the first {MAX_ROWS} rows are shown; "
+                "more exist. Do not present this as complete. Either aggregate or "
+                "filter so the full answer fits, or tell the user plainly that "
+                f"your answer covers only these {MAX_ROWS} rows.")
     return out, results
 
 
