@@ -1456,7 +1456,14 @@ def seed_app_settings():
         else:
             log.info("seed_app_settings: seeded defaults for any missing keys")
     except Exception as e:
-        log.warning("seed_app_settings error: %s", e)
+        if env_override:
+            # Emergency recovery relies on this write: once ENV_OVERRIDE is
+            # removed, values not written here are gone (e.g. a new Azure
+            # secret), so make the failure impossible to miss.
+            log.error("seed_app_settings FAILED with ENV_OVERRIDE active — env values "
+                      "were NOT saved and will be lost when ENV_OVERRIDE is removed: %s", e)
+        else:
+            log.warning("seed_app_settings error: %s", e)
 
 
 def validate_azure_credentials_on_startup():

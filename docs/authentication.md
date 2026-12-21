@@ -196,7 +196,7 @@ The banner warning includes a link to the relevant documentation section when **
 
 Setting `ENV_OVERRIDE=true` in your `.env` file changes how settings work:
 
-- On startup, environment variables are **written into the database**, overwriting existing values
+- On startup, environment variables are **written into the settings database** (`app_settings.db`), overwriting existing values. If that write fails, an `ERROR` saying the values were *not saved* appears in the container logs — fix it before removing `ENV_OVERRIDE`, or the values are lost
 - Variables that are **missing or commented out** are skipped — the database value is preserved
 - Variables set to **empty** (`VAR=` or `VAR=""`) write an empty string, effectively clearing that setting
 - During the session, environment variables that are **present** take precedence over database values. Settings without a corresponding env var continue to read from the database

@@ -102,31 +102,68 @@ def _read_legacy_rows():
         conn.close()
 
 
-def _migrate_legacy(conn):
-    """Copy legacy settings into the settings DB exactly once.
+_UPSERT_SQL = """
+    INSERT INTO app_settings (key, value, updated_at, updated_by)
+    VALUES (?, ?, COALESCE(?, datetime('now')), ?)
+    ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = excluded.updated_at,
+        updated_by = excluded.updated_by
+"""
+# Last write wins: only take a legacy row that changed after ours.
+_UPSERT_IF_NEWER_SQL = _UPSERT_SQL + "    WHERE excluded.updated_at > app_settings.updated_at\n"
 
-    BEGIN IMMEDIATE serialises the gunicorn workers: whichever gets the lock
-    first copies the rows and writes the marker; the others then see the
-    marker and skip. Legacy values overwrite anything already present —
-    before the marker exists the legacy table is the source of truth.
+_legacy_reconciled = False   # once per process, after the first migration
+
+
+def _migrate_legacy(conn):
+    """Bring legacy settings from cw_data.db into the settings DB.
+
+    First run (no marker): copy every legacy row, then write the marker.
+    BEGIN IMMEDIATE serialises the gunicorn workers, so exactly one copies;
+    the rest see the marker. A read error aborts without the marker, so a
+    transient failure is retried instead of being taken as "no settings".
+
+    Later runs (once per process): copy any legacy row changed more recently
+    than ours. That only happens if the app was rolled back to a version that
+    used the legacy table and a setting was changed there; without this, the
+    next upgrade would silently restore the older value. Best effort — the
+    settings DB is already authoritative, so a read error is only logged.
     """
+    global _legacy_reconciled
     marker_sql = "SELECT 1 FROM settings_meta WHERE key = ?"
-    if conn.execute(marker_sql, (_MIGRATION_MARKER,)).fetchone():
-        return  # fast path: already migrated, no write lock needed
+    migrated = conn.execute(marker_sql, (_MIGRATION_MARKER,)).fetchone()
+    if migrated and _legacy_reconciled:
+        return
+
+    if migrated:
+        try:
+            rows = _read_legacy_rows()
+        except Exception as e:
+            log.warning("settings: could not check legacy table for newer values: %s", e)
+            _legacy_reconciled = True
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before = conn.total_changes
+            conn.executemany(_UPSERT_IF_NEWER_SQL, rows)
+            changed = conn.total_changes - before
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        if changed:
+            log.warning("settings: took %d value(s) changed in cw_data.db since the "
+                        "migration (was the app rolled back?)", changed)
+        _legacy_reconciled = True
+        return
+
     conn.execute("BEGIN IMMEDIATE")
     try:
-        done = conn.execute("SELECT 1 FROM settings_meta WHERE key = ?",
-                            (_MIGRATION_MARKER,)).fetchone()
-        if not done:
+        if not conn.execute(marker_sql, (_MIGRATION_MARKER,)).fetchone():
             rows = _read_legacy_rows()
-            conn.executemany("""
-                INSERT INTO app_settings (key, value, updated_at, updated_by)
-                VALUES (?, ?, COALESCE(?, datetime('now')), ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_at = excluded.updated_at,
-                    updated_by = excluded.updated_by
-            """, rows)
+            conn.executemany(_UPSERT_SQL, rows)
             conn.execute(
                 "INSERT INTO settings_meta (key, value) VALUES (?, datetime('now') || ?)",
                 (_MIGRATION_MARKER, f" ({len(rows)} rows)"))
@@ -137,6 +174,7 @@ def _migrate_legacy(conn):
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
+    _legacy_reconciled = True    # this process just copied everything
 
 
 def connect_settings_db():
