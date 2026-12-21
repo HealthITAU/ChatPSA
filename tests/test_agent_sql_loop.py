@@ -1,11 +1,12 @@
 """Tests for the agent's fenced-SQL handling.
 
 These cover the extraction/stripping helpers used by the SQL execution loop in
-agent.chat(). Every bug this file guards against has actually shipped:
+agent.chat()'s fenced-SQL fallback (run_sql is the primary path). Ported from
+chatapp, where each of these bugs shipped:
 
 - a follow-up SQL block leaking verbatim into a user-facing reply
 - a response truncated before its closing fence being treated as a final answer
-- the extraction pattern drifting between its (previously four) copies
+- the extraction pattern drifting between copies (now one shared regex)
 
 Run: python3 -m pytest tests/ -q
 """

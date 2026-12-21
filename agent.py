@@ -398,6 +398,39 @@ def _run_sql_tool(tool_input, sql_runs, max_calls):
     return out, results
 
 
+# Wall-clock budget for the tool loop. gunicorn kills a worker at 120s
+# (Dockerfile --timeout), which loses the reply and the usage log. No new tool
+# round or query starts after this many seconds; that leaves room for one query
+# already in flight (30s timeout in execute_sql) plus the wrap-up call.
+TOOL_LOOP_BUDGET_S = 60
+
+# Cap on each query's text in the saved-history note, so a huge CTE cannot
+# crowd out the conversation.
+_SQL_NOTE_MAX_CHARS = 1500
+
+
+def _sql_history_note(sql_runs):
+    """Internal note listing this turn's successful queries, for saved history.
+
+    run_sql calls live only in the in-turn message list; save_message stores
+    just the final prose. Without this note the next turn cannot see what was
+    queried, so follow-ups ("break that down by tech") and query pins chosen a
+    turn later have to reconstruct the SQL. Rows are deliberately left out.
+    Returns "" when no query succeeded.
+    """
+    ok = [r["sql"] for r in sql_runs if not r.get("error")]
+    if not ok:
+        return ""
+    parts = []
+    for sql in ok:
+        if len(sql) > _SQL_NOTE_MAX_CHARS:
+            sql = sql[:_SQL_NOTE_MAX_CHARS] + "\n-- (truncated)"
+        parts.append(f"```sql\n{sql}\n```")
+    return ("\n\n[internal note — not shown to the user] SQL you ran via run_sql "
+            "to produce this answer (reuse it for follow-ups or a query pin):\n"
+            + "\n".join(parts))
+
+
 def _check_table_has_data(table_name):
     """Return True if the given table exists and has at least one row."""
     try:
@@ -868,6 +901,11 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
     # text response.  We loop until stop_reason is not "tool_use".
     # Memory mutations (store/update/delete) are queued for user approval.
     pending_memories = []
+    loop_started = time.monotonic()
+
+    def _over_budget():
+        return time.monotonic() - loop_started > TOOL_LOOP_BUDGET_S
+
     response = _claude_call(client, system, history)
 
     # Querying happens inside this loop via run_sql, so it needs enough rounds
@@ -881,7 +919,8 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
     last_sql = None
     last_results = None
 
-    while response.stop_reason == "tool_use" and tool_rounds < MAX_TOOL_ROUNDS:
+    while (response.stop_reason == "tool_use" and tool_rounds < MAX_TOOL_ROUNDS
+           and not _over_budget()):
         tool_rounds += 1
 
         # Collect all tool_use blocks from this response
@@ -893,7 +932,12 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
         # Execute each tool and collect results
         tool_results = []
         for tu in tool_uses:
-            if tu.name == "run_sql":
+            if tu.name == "run_sql" and _over_budget():
+                # Several queries in one round could otherwise run past the budget.
+                log.warning("run_sql skipped: tool loop over %ds budget", TOOL_LOOP_BUDGET_S)
+                result_text = ("Time limit reached for this question. Answer with what "
+                               "you have, or ask the user to narrow the question.")
+            elif tu.name == "run_sql":
                 log.info("Agent tool call: run_sql | sql: %s",
                          str((tu.input or {}).get("sql", ""))[:300].replace("\n", " "))
                 result_text, _res = _run_sql_tool(tu.input, sql_runs, MAX_SQL_CALLS)
@@ -917,7 +961,11 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
 
     # If we hit the cap while Claude still wanted to call tools, send the last
     # tool result back and ask it to wrap up — so it always produces a text answer.
-    if response.stop_reason == "tool_use" and tool_rounds >= MAX_TOOL_ROUNDS:
+    # The loop only exits with a pending tool_use when it hit the round cap or
+    # the time budget.
+    if response.stop_reason == "tool_use":
+        log.warning("Tool loop stopped (%s) — asking for a final answer",
+                    "time budget" if _over_budget() else "round cap")
         history.append({"role": "assistant", "content": response.content})
         # Return a tool_result for each pending tool_use so the conversation stays valid
         cap_results = [
@@ -935,7 +983,9 @@ def chat(session_id, user_message, user_email="anonymous", user_name=None, anoma
     assistant_text = _extract_text(response.content)
     if response.stop_reason == "max_tokens":
         assistant_text += "\n\n*(Response was cut short — try asking for fewer clients at once, or narrow the question.)*"
-    save_message(session_id, "assistant", assistant_text, user_email=user_email)
+    # The SQL note goes to the SAVED copy only, never the user-facing reply.
+    save_message(session_id, "assistant", assistant_text + _sql_history_note(sql_runs),
+                 user_email=user_email)
     history.append({"role": "assistant", "content": assistant_text})
 
     # If the agent used run_sql, the tool loop already did the work and this

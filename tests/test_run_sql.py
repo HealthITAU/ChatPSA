@@ -112,12 +112,14 @@ def tool(name, inp, id="t1"):
 @pytest.fixture
 def drive(monkeypatch):
     """Return a runner that plays a scripted set of Claude responses."""
-    def _run(script, sql_results=()):
+    def _run(script, sql_results=(), saved=None):
         responses, results = iter(script), iter(sql_results)
         monkeypatch.setattr(agent, "_claude_call", lambda *a, **k: next(responses))
         monkeypatch.setattr(agent, "execute_sql", lambda q: next(results))
         monkeypatch.setattr(agent, "get_claude_client", lambda: object())
-        monkeypatch.setattr(agent, "save_message", lambda *a, **k: None)
+        monkeypatch.setattr(agent, "save_message",
+                            lambda sid, role, content, **k:
+                            saved.append((role, content)) if saved is not None else None)
         monkeypatch.setattr(agent, "get_history", lambda *a, **k: [])
         monkeypatch.setattr(agent, "trim_history", lambda *a, **k: None)
         monkeypatch.setattr(agent, "find_similar_examples", lambda *a, **k: [])
@@ -192,6 +194,59 @@ def test_unsolicited_memory_write_alongside_a_query_is_still_blocked(drive):
         [ROWS])
     assert out["queries"][0]["row_count"] == 2
     assert out["pending_memories"] == []
+
+
+# ── Saved-history SQL note ───────────────────────────────────────────────────
+
+def test_saved_history_carries_the_sql_but_the_reply_does_not(drive):
+    """Follow-ups and query pins on the next turn need the SQL that was run."""
+    saved = []
+    out = drive(
+        [Resp([tool("run_sql", {"sql": "SELECT nope"})], stop="tool_use"),
+         Resp([tool("run_sql", {"sql": "SELECT id FROM t"})], stop="tool_use"),
+         Resp([text("2 tickets.")])],
+        [{"error": "no such column: nope"}, ROWS], saved=saved)
+    assistant = [c for r, c in saved if r == "assistant"][-1]
+    assert "SELECT id FROM t" in assistant
+    assert "SELECT nope" not in assistant, "failed queries are not worth reusing"
+    assert "#101" not in assistant and "101" not in assistant.split("internal note")[1], \
+        "rows stay out of the note"
+    assert out["response"] == "2 tickets.", "the note must never reach the user"
+
+
+def test_no_note_when_nothing_was_queried(drive):
+    saved = []
+    drive([Resp([text("Which board?")])], saved=saved)
+    assert saved[-1] == ("assistant", "Which board?")
+
+
+def test_long_sql_is_truncated_in_the_note():
+    note = agent._sql_history_note(
+        [{"sql": "SELECT " + "x," * 2000 + "1", "row_count": 1, "error": None}])
+    assert "(truncated)" in note and len(note) < agent._SQL_NOTE_MAX_CHARS + 400
+
+
+# ── Time budget ──────────────────────────────────────────────────────────────
+
+def test_over_budget_skips_tools_and_still_answers(drive, monkeypatch):
+    """Past the budget no query runs (execute_sql has no results queued, so a
+    call would raise) and the agent is asked for a final answer instead of the
+    worker being killed by gunicorn's timeout."""
+    monkeypatch.setattr(agent, "TOOL_LOOP_BUDGET_S", -1)
+    out = drive(
+        [Resp([tool("run_sql", {"sql": "SELECT 1"})], stop="tool_use"),
+         Resp([text("Best answer so far.")])])
+    assert out["response"] == "Best answer so far."
+    assert out["queries"] == []
+
+
+def test_budget_fits_inside_the_gunicorn_timeout():
+    import re
+    from pathlib import Path
+    df = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text()
+    timeout = int(re.search(r'"--timeout",\s*"(\d+)"', df).group(1))
+    # one query in flight (30s execute_sql timeout) + wrap-up call headroom
+    assert agent.TOOL_LOOP_BUDGET_S + 30 + 25 <= timeout
 
 
 def test_conversational_reply_needs_no_query(drive):
