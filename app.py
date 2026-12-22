@@ -35,7 +35,11 @@ app.config["MEMORIES_DB_PATH"] = MEMORIES_DB_PATH
 # ── Session cookie hardening ─────────────────────────────────────────────
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = AZURE_ENABLED  # True when behind HTTPS/Azure
+# Secure (HTTPS-only) session cookie unless explicitly turned off for local
+# HTTP development (#5). It used to follow AZURE_ENABLED, which only reads
+# .env, so Azure credentials entered in Admin → Settings left it insecure.
+app.config["SESSION_COOKIE_SECURE"] = (
+    os.environ.get("SESSION_COOKIE_SECURE", "true").strip().lower() not in ("false", "0", "no"))
 
 # ── CSRF protection for API routes ──────────────────────────────────────
 # All POST/PUT/DELETE requests to /api/* must include a custom header.
