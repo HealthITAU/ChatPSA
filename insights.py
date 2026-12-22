@@ -21,10 +21,10 @@ def _tz_offset_str():
 
 def excluded_companies() -> list[str]:
     """Companies left out of trends and anomalies: the configured list plus
-    the MSP's own company (Your company name), without duplicates."""
-    from settings import get_msp_company_name
+    your own company (Your company name), without duplicates."""
+    from settings import get_company_name
     names = get_setting_list("trends_exclude_companies")
-    own = get_msp_company_name()
+    own = get_company_name()
     if own and own.lower() not in {n.lower() for n in names}:
         names.append(own)
     return names

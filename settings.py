@@ -279,12 +279,12 @@ def get_setting_int(key: str, default: int = 0) -> int:
         return default
 
 
-def get_msp_company_name() -> str:
-    """The MSP's own company as named in ConnectWise, or "" if not set.
+def get_company_name() -> str:
+    """Your own company as named in ConnectWise (company_name), or "" if not set.
 
     Newlines are collapsed: the value is placed into the agent's system prompt.
     """
-    return " ".join((get_setting("msp_company_name", "") or "").split())
+    return " ".join((get_setting("company_name", "") or "").split())
 
 
 def get_setting_list(key: str) -> list[str]:

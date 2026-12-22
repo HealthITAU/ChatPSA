@@ -1382,6 +1382,11 @@ def api_admin_settings_update():
         display_val = "\u2022" * 8 if CONFIGURABLE_SETTINGS[key].get("type") == "secret" else str(value)[:100]
         log_admin_event("settings", "info", f"Setting updated: {key}",
                         detail=display_val, user_email=updated_by)
+        if key == "company_name":
+            # Saved either way; the warning (or "" to clear an old one) is
+            # shown under the field.
+            from db import check_company_name
+            return jsonify({"ok": True, "warning": check_company_name(value)})
         return jsonify({"ok": True})
     return jsonify({"ok": False, "error": "Failed to save setting."}), 500
 

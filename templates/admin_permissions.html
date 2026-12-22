@@ -1572,6 +1572,12 @@
             .then(function(r) { return r.json(); })
             .then(function(data) {
                 if (data.ok) {
+                    // Server-side warnings for a saved value (e.g. a company
+                    // name with no exact ConnectWise match). "" clears it.
+                    var warnEl = document.getElementById('setting-warn-' + key);
+                    if (warnEl && data.warning !== undefined) {
+                        warnEl.textContent = data.warning ? '⚠ ' + data.warning : '';
+                    }
                     actionEl.innerHTML = '<span class="setting-saved">Saved</span>';
                     setTimeout(function() {
                         actionEl.innerHTML =

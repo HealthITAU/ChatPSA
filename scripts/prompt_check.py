@@ -154,8 +154,8 @@ def pick_company():
     if forced:
         return forced
     from db import execute_sql
-    from settings import get_msp_company_name, get_setting
-    own = _norm(get_msp_company_name()) or _norm(get_setting("app_name", "")).replace("psa", "")
+    from settings import get_company_name, get_setting
+    own = _norm(get_company_name()) or _norm(get_setting("app_name", "")).replace("psa", "")
     r = execute_sql("""
         SELECT t.company_name, COUNT(*) AS n FROM tickets t
         JOIN agreements a ON a.company_id = t.company_id
