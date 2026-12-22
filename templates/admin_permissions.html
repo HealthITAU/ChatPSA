@@ -2392,7 +2392,15 @@
                 clearPending(items);
                 renderMappings();
             } else {
-                alert('Save failed: ' + (data.error || 'unknown') + ' (your changes are still here)');
+                var msg = 'Save failed: ' + (data.error || 'unknown');
+                if (data.errors && data.errors.length) {
+                    msg += '\n\n' + data.errors.slice(0, 8).map(function(e) {
+                        var co = mappingsData.companies.find(function(c) { return c.id == e.company_id; });
+                        var label = (mappingsData.targets[e.service] || {}).label || e.service;
+                        return '• ' + (co ? co.name : 'Company ' + e.company_id) + ', ' + label + ': ' + e.error;
+                    }).join('\n') + (data.errors.length > 8 ? '\n…and ' + (data.errors.length - 8) + ' more' : '');
+                }
+                alert(msg + '\n\nYour changes are still here.');
             }
             if (done) done();
         })
@@ -2479,6 +2487,13 @@
                 if (co) {
                     if (!co.mapping) co.mapping = {};
                     co.mapping.mapping_ignored = ignored ? 1 : 0;
+                }
+                if (ignored) {
+                    // An ignored company drops out of the default view; don't
+                    // keep (and later save) edits the admin can no longer see.
+                    Object.keys(pendingMappings).forEach(function(key) {
+                        if (key.split(':')[0] === String(companyId)) delete pendingMappings[key];
+                    });
                 }
                 renderMappings();
             } else {

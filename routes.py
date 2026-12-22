@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -2023,6 +2024,42 @@ def _mapping_write_with_retry(rows, max_attempts=4):
                 pass
 
 
+def _validate_mapping(ro, company_id, service, target_id):
+    """Check one mapping against synced data. Returns an error message or None.
+
+    Shared by the single and bulk save endpoints: the bulk endpoint used to
+    skip validation on the grounds that only suggestions used it, but the
+    mappings page now saves manual edits (including free-text IDs) through it.
+    """
+    if not ro.execute("SELECT 1 FROM companies WHERE id = ?", (company_id,)).fetchone():
+        return f"Company {company_id} not found"
+    if not target_id:
+        return None                      # clearing a mapping is always allowed
+    if service == "cipp":
+        if not ro.execute("SELECT 1 FROM cipp_tenants WHERE default_domain = ? OR tenant_id = ?",
+                          (target_id, target_id)).fetchone():
+            return "CIPP tenant not found"
+    elif service == "duo":
+        # duo_accounts lists every account, including ones with no users yet;
+        # checking duo_users alone rejected those. Fall back to duo_users on
+        # databases synced before duo_accounts existed.
+        try:
+            found = ro.execute("SELECT 1 FROM duo_accounts WHERE account_id = ? "
+                               "UNION ALL SELECT 1 FROM duo_users WHERE duo_account_id = ? LIMIT 1",
+                               (target_id, target_id)).fetchone()
+        except sqlite3.OperationalError:
+            found = ro.execute("SELECT 1 FROM duo_users WHERE duo_account_id = ? LIMIT 1",
+                               (target_id,)).fetchone()
+        if not found:
+            return "Duo account not found"
+    elif service == "threatlocker":
+        if re.match(r'^[0-9a-fA-F-]{20,}$', target_id):
+            if not ro.execute("SELECT 1 FROM threatlocker_organizations WHERE id = ? LIMIT 1",
+                              (target_id,)).fetchone():
+                return "ThreatLocker organization not found"
+    return None
+
+
 @main_bp.route("/api/admin/mappings", methods=["POST"],
                endpoint="api_admin_mappings_update")
 @api_login_required
@@ -2058,37 +2095,11 @@ def api_admin_mappings_update():
     if not ro:
         return jsonify({"ok": False, "error": "Database unavailable"}), 500
     try:
-        row = ro.execute(
-            "SELECT id FROM companies WHERE id = ?", (company_id,)
-        ).fetchone()
-        if not row:
-            return jsonify({"ok": False, "error": f"Company {company_id} not found"}), 400
-
-        if target_id and service == "cipp":
-            valid = ro.execute(
-                "SELECT 1 FROM cipp_tenants WHERE default_domain = ? OR tenant_id = ?",
-                (target_id, target_id),
-            ).fetchone()
-            if not valid:
-                return jsonify({"ok": False, "error": "CIPP tenant not found"}), 400
-        elif target_id and service == "duo":
-            valid = ro.execute(
-                "SELECT 1 FROM duo_users WHERE duo_account_id = ? LIMIT 1",
-                (target_id,),
-            ).fetchone()
-            if not valid:
-                return jsonify({"ok": False, "error": "Duo account not found"}), 400
-        elif target_id and service == "threatlocker":
-            import re
-            if re.match(r'^[0-9a-fA-F-]{20,}$', target_id):
-                valid = ro.execute(
-                    "SELECT 1 FROM threatlocker_organizations WHERE id = ? LIMIT 1",
-                    (target_id,),
-                ).fetchone()
-                if not valid:
-                    return jsonify({"ok": False, "error": "ThreatLocker organization not found"}), 400
+        err = _validate_mapping(ro, company_id, service, target_id)
     finally:
         ro.close()
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
 
     # ── Write with retry (sync containers may hold the WAL lock briefly) ──
     ok, err = _mapping_write_with_retry([
@@ -2107,7 +2118,8 @@ def api_admin_mappings_bulk():
     """Save multiple mappings in a single transaction.
 
     Body: {mappings: [{company_id, service, target_id}, ...]}
-    Skips validation per-item (suggestions already came from our own data).
+    Every item is validated (_validate_mapping); if any fail, nothing is saved
+    and the response lists the failures under "errors".
     """
     data = request.get_json(silent=True) or {}
     items = data.get("mappings")
@@ -2133,6 +2145,23 @@ def api_admin_mappings_bulk():
 
     if not cleaned:
         return jsonify({"ok": False, "error": "No valid mappings in request"}), 400
+
+    # Validate every item; save nothing if any fail, so the page can keep the
+    # edits and say which ones were rejected.
+    ro = get_db_readonly()
+    if not ro:
+        return jsonify({"ok": False, "error": "Database unavailable"}), 500
+    try:
+        errors = []
+        for cid, svc, tid in cleaned:
+            err = _validate_mapping(ro, cid, svc, tid)
+            if err:
+                errors.append({"company_id": cid, "service": svc, "error": err})
+    finally:
+        ro.close()
+    if errors:
+        return jsonify({"ok": False, "errors": errors,
+                        "error": f"{len(errors)} mapping(s) not saved; nothing was changed"}), 400
 
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = [(cid, SERVICE_COLUMNS[svc], tid, now) for cid, svc, tid in cleaned]
