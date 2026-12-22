@@ -431,7 +431,9 @@
         /* Unsaved-changes bar: sticks to the bottom of the window while the
            mappings list scrolls under it. */
         .mapping-savebar {
-            position: sticky; bottom: 12px; z-index: 20;
+            /* Just above the fixed AGPL footer (_nav.html), which would
+               otherwise cover it. */
+            position: sticky; bottom: calc(var(--agpl-footer-height, 0px) + 8px); z-index: 20;
             display: flex; align-items: center; gap: 10px;
             margin-top: 12px; padding: 10px 14px;
             background: var(--unsaved-bar-bg); color: var(--unsaved-bar-text);

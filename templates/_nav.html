@@ -982,7 +982,10 @@
 
 {# ── AGPL-3.0 footer ─────────────────────────────────────────────────────── #}
 <style>
-    body { padding-bottom: 28px !important; }
+    /* Height reserved for the fixed footer. Anything pinned to the bottom of
+       the window (e.g. the mappings save bar) sits above it using this. */
+    :root { --agpl-footer-height: 28px; }
+    body { padding-bottom: var(--agpl-footer-height) !important; }
     .agpl-footer {
         position: fixed;
         bottom: 0;
