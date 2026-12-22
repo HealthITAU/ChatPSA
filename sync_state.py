@@ -54,8 +54,33 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_swept_sources = set()   # per process: each sync run is its own process
+
+
+def _sweep_interrupted(conn, source):
+    """Close out "running" rows left by an earlier run of this source.
+
+    A run that crashed or was stopped mid-sync never records its finish, so
+    its row says "running" forever, e.g. cipp_policies, which stays that way
+    when policy sync is later switched off. A new run of the same source means
+    the old one is over. Done once per process, before its first entity.
+    """
+    if source in _swept_sources:
+        return
+    _swept_sources.add(source)
+    n = conn.execute("""
+        UPDATE sync_state
+           SET last_status = 'error',
+               last_error  = 'Interrupted: an earlier run did not finish (container stopped or crashed mid-sync)'
+         WHERE source = ? AND last_status = 'running'
+    """, (source,)).rowcount
+    if n:
+        conn.commit()
+
+
 def record_started(conn, source, entity):
     """Mark an entity sync as in-progress."""
+    _sweep_interrupted(conn, source)
     conn.execute("""
         INSERT INTO sync_state (source, entity, last_started_at, last_status)
         VALUES (?, ?, ?, 'running')
