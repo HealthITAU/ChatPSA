@@ -509,7 +509,7 @@
 
         {% if auth_enabled %}
         <span class="nav-user-name">{{ user_name }}</span>
-        <a href="/logout" class="nav-btn">Log out</a>
+        <button type="button" class="nav-btn" id="nav-logout">Log out</button>
         {% endif %}
     </div>
 </header>
@@ -551,6 +551,19 @@
         }
         return _nativeFetch.call(this, url, opts);
     };
+})();
+
+// ── Log out (POST, so another page cannot trigger it; #13) ──────────────
+(function() {
+    var btn = document.getElementById('nav-logout');
+    if (!btn) return;
+    btn.addEventListener('click', function() {
+        btn.disabled = true;
+        fetch('/api/logout', { method: 'POST' })
+            .then(function(r) { return r.json(); })
+            .then(function(d) { window.location.href = (d && d.redirect) || '/'; })
+            .catch(function() { window.location.href = '/'; });
+    });
 })();
 
 (function() {

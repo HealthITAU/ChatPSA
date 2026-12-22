@@ -236,12 +236,22 @@ def auth_callback():
     return redirect(url_for("main.index"))
 
 
-@auth_bp.route("/logout", endpoint="logout")
+@auth_bp.route("/api/logout", methods=["POST"], endpoint="logout")
 def logout():
+    """Log out. POST under /api/ so the CSRF header check applies (#13): a GET
+    let any page log users out with an <img src="/logout">. Returns where the
+    browser should go next (Microsoft's sign-out page when Azure is on)."""
     session.clear()
     if is_azure_enabled():
         _, _, tenant_id = get_azure_credentials()
         authority = f"https://login.microsoftonline.com/{tenant_id}"
-        logout_url = f"{authority}/oauth2/v2.0/logout?post_logout_redirect_uri={url_for('main.index', _external=True)}"
-        return redirect(logout_url)
+        return jsonify({"redirect": f"{authority}/oauth2/v2.0/logout?post_logout_redirect_uri="
+                                    f"{url_for('main.index', _external=True)}"})
+    return jsonify({"redirect": url_for("main.index")})
+
+
+@auth_bp.route("/logout", endpoint="logout_get")
+def logout_get():
+    """Old GET link (bookmarks, pages loaded before an update). No longer logs
+    out, since a GET can be triggered by any page; just goes home."""
     return redirect(url_for("main.index"))
