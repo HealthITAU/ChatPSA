@@ -215,9 +215,13 @@ def api_chat():
                         detail=str(e)[:500], user_email=user_email)
         return jsonify({"error": "internal_error", "response": "Something went wrong. Please try again."}), 500
     finally:
-        from db import log_usage
-        response_ms = int((datetime.now() - t_start).total_seconds() * 1000)
-        log_usage(session_id, user_email, user_name, user_message, source, response_ms, errored)
+        # A usage-logging failure must not replace the chat answer with a 500.
+        try:
+            from db import log_usage
+            response_ms = int((datetime.now() - t_start).total_seconds() * 1000)
+            log_usage(session_id, user_email, user_name, user_message, source, response_ms, errored)
+        except Exception:
+            log.warning("log_usage failed (the response was still returned)", exc_info=True)
 
 
 @main_bp.route("/api/memory/approve", methods=["POST"], endpoint="api_memory_approve")

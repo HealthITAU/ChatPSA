@@ -825,8 +825,20 @@ def _claude_call(client, system, messages, tools=None):
     (500, 502, 503) with exponential backoff. Raises ClaudeAPIError with
     a user-friendly message and raw error detail on final failure.
     """
+    # The Messages API rejects the whole request if ANY message has empty
+    # content (a blank user turn, an empty tool_result batch, a trimmed
+    # message). Substitute a placeholder and log where it came from, rather
+    # than letting one bad message break the conversation from then on.
+    cleaned = []
+    for i, m in enumerate(messages):
+        if m.get("content") in (None, "", []):
+            log.warning("Claude call: empty content at message %d (role=%s), using a placeholder",
+                        i, m.get("role"))
+            m = {**m, "content": "(no content)"}
+        cleaned.append(m)
+    messages = cleaned
+
     max_retries = 3
-    last_error = None
 
     for attempt in range(max_retries + 1):
         try:
