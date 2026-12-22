@@ -129,6 +129,7 @@ for src, ent, status, done, err in c.execute('select source, entity, last_status
     age = f'{age_h:.0f}h ago' if age_h is not None else (done or 'never')
     line = f'{src}/{ent}: {status} {age} ' + (err or '')[:80]
     if status == 'error': print('FAIL', line)
+    elif status == 'interrupted': print('WARN', line, '(clears on the next run; stays if this sync is switched off)')
     elif status == 'running' and not done: print('WARN', line, '(stuck: never completed)')
     elif age_h is not None and age_h > 48: print('WARN', line, '(stale: over 48h)')
     else: print('PASS', line)

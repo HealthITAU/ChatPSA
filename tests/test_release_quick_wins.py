@@ -146,10 +146,26 @@ def test_new_run_closes_out_rows_left_running_by_a_crashed_run(monkeypatch):
                       ("cw", "tickets", "running")])
     sync_state.record_started(conn, "cipp", "cipp_tenants")
     rows = dict(((s, e), st) for s, e, st in conn.execute("SELECT source, entity, last_status FROM sync_state"))
-    assert rows[("cipp", "cipp_policies")] == "error", "stuck row closed out"
+    assert rows[("cipp", "cipp_policies")] == "interrupted", "stuck row closed out, not as a failure"
     assert rows[("cipp", "cipp_tenants")] == "running", "this run's own entity"
     assert rows[("cw", "tickets")] == "running", "other sources untouched"
 
+
+
+def test_rows_marked_error_by_the_first_sweep_become_interrupted(monkeypatch):
+    """The first version marked them 'error', leaving CIPP permanently red
+    while policy sync is switched off."""
+    import sync_state
+    monkeypatch.setattr(sync_state, "_swept_sources", set())
+    conn = sqlite3.connect(":memory:")
+    sync_state.init_sync_state(conn)
+    conn.executemany("INSERT INTO sync_state (source, entity, last_status, last_error) VALUES (?,?,?,?)",
+                     [("cipp", "cipp_policies", "error", "Interrupted: an earlier run did not finish"),
+                      ("cipp", "cipp_tenants", "error", "ListTenants failed: 401")])
+    sync_state.record_started(conn, "cipp", "cipp_licenses")
+    rows = dict(conn.execute("SELECT entity, last_status FROM sync_state WHERE source='cipp'"))
+    assert rows["cipp_policies"] == "interrupted"
+    assert rows["cipp_tenants"] == "error", "real failures are left alone"
 
 def test_sweep_runs_once_per_process(monkeypatch):
     """Later entities in the same run must not mark this run's own rows."""

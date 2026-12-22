@@ -524,6 +524,8 @@
         }
         .sync-entity-status.ok { background: var(--success); }
         .sync-entity-status.error { background: var(--error); }
+        .sync-entity-status.interrupted { background: var(--warning); }
+        .sync-entity-note { font-size: 11px; color: var(--text-muted); margin: -2px 0 6px 14px; }
 
         .btn-sync-now {
             display: inline-flex; align-items: center; gap: 6px;
@@ -1844,7 +1846,11 @@
                     var label = SOURCE_TABLE_LABELS[t] || t;
                     // Check for entity-level errors
                     var entityRow = srcEntities.find(function(e) { return e.entity === t; });
-                    var statusClass = entityRow && entityRow.last_status === 'error' ? 'error' : 'ok';
+                    // 'interrupted' (an earlier run never finished) is not a
+                    // failure: amber dot, and it doesn't turn the source red.
+                    var statusClass = !entityRow ? 'ok'
+                        : entityRow.last_status === 'error' ? 'error'
+                        : entityRow.last_status === 'interrupted' ? 'interrupted' : 'ok';
 
                     html += '<div class="sync-entity-row">';
                     html += '<span class="sync-entity-name">';
@@ -1855,6 +1861,9 @@
 
                     if (entityRow && entityRow.last_status === 'error' && entityRow.last_error) {
                         html += '<div class="sync-entity-error">' + esc(entityRow.last_error) + '</div>';
+                    } else if (statusClass === 'interrupted') {
+                        html += '<div class="sync-entity-note">Last run did not finish. ' +
+                                'It clears on the next sync; if this sync is switched off, it stays.</div>';
                     }
                 });
                 html += '</div>';
