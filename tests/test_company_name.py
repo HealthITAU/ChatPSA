@@ -39,15 +39,19 @@ def static_prompt(monkeypatch):
 def test_prompt_names_the_company_and_marks_it_internal(with_settings, monkeypatch):
     with_settings(app_name="ChatPSA", company_name="HealthIT")
     text = static_prompt(monkeypatch)
-    assert "a helpful assistant for HealthIT." in text
+    assert "You are a helpful assistant for HealthIT. You answer" in text
     assert "## Your own company" in text and '"HealthIT" is your own organisation' in text
-    assert "{OWN_COMPANY_BLOCK}" not in text and "{company_name}" not in text
+    assert "{OWN_COMPANY_BLOCK}" not in text and "{ASSISTANT_INTRO}" not in text
 
 
-def test_blank_setting_keeps_the_old_prompt(with_settings, monkeypatch):
+def test_blank_setting_names_no_organisation(with_settings, monkeypatch):
+    """The app name is a product name, never presented as the organisation."""
     with_settings(app_name="ChatPSA", company_name="")
     text = static_prompt(monkeypatch)
-    assert "a helpful assistant for ChatPSA." in text
+    intro = next(line for line in text.splitlines() if line.startswith("You are a helpful assistant"))
+    assert intro.startswith("You are a helpful assistant. You answer")
+    assert "ChatPSA" not in intro
+    assert "{ASSISTANT_INTRO}" not in text
     assert "## Your own company" not in text
     assert "{OWN_COMPANY_BLOCK}" not in text
 

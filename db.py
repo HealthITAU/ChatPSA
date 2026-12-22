@@ -1337,7 +1337,7 @@ def validate_setting(key, value):
 CONFIGURABLE_SETTINGS = {
     # ── Application ──────────────────────────────────────────────────────────
     "app_name":                  {"env": "APP_NAME",                  "label": "Application name",              "default": "ChatPSA",
-                                  "description": "Display name shown in the nav bar and browser tab. Also used as the organisation's name in the AI system prompt when Your company name is blank."},
+                                  "description": "Display name shown in the nav bar and browser tab."},
     "company_name":              {"env": "COMPANY_NAME",              "label": "Your company name",             "default": "",
                                   "description": "Your own company exactly as it is named in ConnectWise (e.g. HealthIT). "
                                                  "The agent treats it as your organisation: its tickets are internal work and it is "
