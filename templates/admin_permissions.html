@@ -347,36 +347,54 @@
         }
         .mapping-company-name { font-weight: 600; font-size: 14px; }
         .mapping-company-id { font-size: 10px; color: var(--text-muted); font-family: monospace; }
-        .mapping-services { display: flex; flex-wrap: wrap; gap: 8px; }
-        .mapping-service {
-            display: flex; flex-direction: column; gap: 4px;
-            padding: 8px 10px; background: var(--bg); border: 1px solid var(--border);
-            border-radius: 6px; font-size: 12px; flex: 1; min-width: 200px;
+        /* Grid, not flex-wrap: each box gets an equal share and nothing inside
+           can push past it. min-width: 0 lets long names shrink and ellipsise. */
+        .mapping-services {
+            display: grid; gap: 8px;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
         }
+        .mapping-service {
+            display: flex; flex-direction: column; gap: 6px; min-width: 0;
+            padding: 8px 10px; background: var(--bg); border: 1px solid var(--border);
+            border-radius: 6px; font-size: 12px;
+        }
+        .mapping-service.changed { border-color: var(--accent); }
         .mapping-service-top {
-            display: flex; align-items: center; gap: 6px;
+            display: flex; align-items: center; gap: 6px; min-width: 0;
+        }
+        .mapping-unsaved {
+            margin-left: auto; font-size: 9px; font-weight: 600; text-transform: uppercase;
+            color: var(--accent); white-space: nowrap;
         }
         .mapping-suggestion {
-            display: flex; align-items: center; gap: 6px;
+            display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
             padding: 4px 8px; background: rgba(108,99,255,0.06);
             border: 1px dashed rgba(108,99,255,0.3); border-radius: 4px;
             font-size: 11px; color: var(--text-muted);
         }
         .mapping-suggestion .sug-name { color: var(--text); font-weight: 500; }
         .mapping-suggestion .btn-accept {
-            margin-left: auto; padding: 2px 10px; font-size: 10px;
+            padding: 2px 10px; font-size: 10px;
         }
         .mapping-service select,
         .mapping-service input[type="text"] {
             background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
-            padding: 3px 6px; color: var(--text); font-size: 12px; min-width: 200px;
+            padding: 4px 6px; color: var(--text); font-size: 12px;
+            width: 100%; min-width: 0; box-sizing: border-box;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
         .mapping-service select:focus,
         .mapping-service input[type="text"]:focus { outline: none; border-color: var(--accent); }
         .mapping-service-label {
             font-weight: 600; font-size: 11px; color: var(--text-muted);
             text-transform: uppercase; white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis; min-width: 0;
         }
+        .mapping-suggestion .sug-name {
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+            flex: 1 1 120px;
+        }
+        .mapping-suggestion .mapping-badge { white-space: nowrap; }
         .mapping-badge {
             display: inline-block; font-size: 9px; font-weight: 600;
             text-transform: uppercase; padding: 2px 6px; border-radius: 4px;
@@ -399,13 +417,24 @@
             transition: all 0.15s;
         }
         .btn-ignore:hover { background: rgba(150,150,150,0.1); border-color: var(--text-muted); }
-        .btn-save-mapping {
-            background: var(--accent); color: #fff; border: none; border-radius: 4px;
-            padding: 3px 10px; font-size: 10px; font-weight: 600; cursor: pointer;
-            transition: all 0.15s; display: none;
+        /* Unsaved-changes bar: sticks to the bottom of the window while the
+           mappings list scrolls under it. */
+        .mapping-savebar {
+            position: sticky; bottom: 12px; z-index: 20;
+            display: flex; align-items: center; gap: 10px;
+            margin-top: 12px; padding: 10px 14px;
+            background: var(--surface); border: 1px solid var(--accent); border-radius: 8px;
+            box-shadow: 0 6px 24px rgba(0,0,0,0.35); font-size: 13px;
         }
-        .btn-save-mapping:hover { opacity: 0.9; }
-        .suggestion-actions { display: flex; gap: 4px; margin-left: 4px; }
+        .mapping-savebar[hidden] { display: none; }
+        .mapping-savebar-text { margin-right: auto; }
+        .btn-save-mappings {
+            background: var(--accent); color: #fff; border: none; border-radius: 6px;
+            padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        .btn-save-mappings:hover { opacity: 0.9; }
+        .btn-save-mappings:disabled { opacity: 0.5; cursor: not-allowed; }
+        .suggestion-actions { display: flex; gap: 4px; margin-left: auto; }
         .btn-accept, .btn-reject {
             background: none; border: 1px solid var(--border); border-radius: 4px;
             padding: 1px 8px; font-size: 10px; cursor: pointer; transition: all 0.15s;
@@ -727,6 +756,11 @@
         </div>
         <div id="mappingsContainer">
             <div class="empty-state">Loading mappings...</div>
+        </div>
+        <div class="mapping-savebar" id="mappingSavebar" hidden>
+            <span class="mapping-savebar-text" id="mappingSavebarText"></span>
+            <button class="btn-dismiss-all toolbar-btn" id="mappingDiscard" type="button">Discard</button>
+            <button class="btn-save-mappings" id="mappingSaveAll" type="button">Save changes</button>
         </div>
     </div>
 
@@ -1881,6 +1915,9 @@
     var suggestionsData = null;
     var mappingFilter = 'all';
     var svcFilter = null; // null = all services
+    // Unsaved edits, keyed "companyId:service" -> new target id ("" = none).
+    // Kept outside the DOM so re-rendering (search, filters) doesn't lose them.
+    var pendingMappings = {};
 
     function loadMappings() {
         Promise.all([
@@ -2083,38 +2120,46 @@
                 var t = targets[svc];
                 var currentVal = (c.mapping && c.mapping[t.column]) || '';
                 var sug = suggestion && suggestion[svc];
+                var pendKey = c.id + ':' + svc;
+                var changed = Object.prototype.hasOwnProperty.call(pendingMappings, pendKey);
+                var shownVal = changed ? pendingMappings[pendKey] : currentVal;
 
-                html += '<div class="mapping-service">';
+                html += '<div class="mapping-service' + (changed ? ' changed' : '') + '">';
                 html += '<div class="mapping-service-top">';
                 var svcMapped = !!(c.mapping && c.mapping[t.column]);
                 html += '<span class="svc-dot ' + (svcMapped ? 'mapped' : 'unmapped') + '"></span>';
-                html += '<span class="mapping-service-label">' + esc(t.label) + '</span>';
+                html += '<span class="mapping-service-label" title="' + esc(t.label) + '">' + esc(t.label) + '</span>';
+                if (changed) html += '<span class="mapping-unsaved">Unsaved</span>';
+                html += '</div>';
 
                 if (t.freetext) {
-                    html += '<input type="text" value="' + esc(currentVal) + '" ' +
+                    html += '<input type="text" value="' + esc(shownVal) + '" ' +
                             'placeholder="Enter ID..." ' +
                             'data-company="' + c.id + '" data-service="' + esc(svc) + '" ' +
                             'data-original="' + esc(currentVal) + '">';
                 } else {
-                    html += '<select data-company="' + c.id + '" data-service="' + esc(svc) + '" ' +
-                            'data-original="' + esc(currentVal) + '">';
-                    html += '<option value="">— None —</option>';
+                    var selectedName = '';
+                    var opts = '<option value="">— None —</option>';
                     (t.items || []).forEach(function(item) {
-                        var selected = item.id === currentVal ? ' selected' : '';
-                        html += '<option value="' + esc(item.id) + '"' + selected + '>' + esc(item.name) + '</option>';
+                        var isSel = item.id === shownVal;
+                        if (isSel) selectedName = item.name;
+                        opts += '<option value="' + esc(item.id) + '"' + (isSel ? ' selected' : '') + '>' + esc(item.name) + '</option>';
                     });
-                    html += '</select>';
+                    // title: the full name on hover when the box truncates it
+                    html += '<select data-company="' + c.id + '" data-service="' + esc(svc) + '" ' +
+                            'data-original="' + esc(currentVal) + '" title="' + esc(selectedName) + '">' +
+                            opts + '</select>';
                 }
-                html += '<button class="btn-save-mapping" data-save-company="' + c.id + '" data-save-service="' + esc(svc) + '">Save</button>';
-                html += '</div>';
 
-                if (sug && !currentVal && !isDismissed(c.id, svc)) {
+                if (sug && !shownVal && !isDismissed(c.id, svc)) {
                     var sugName = sug.name || sug.id;
                     html += '<div class="mapping-suggestion">';
                     html += '<span class="mapping-badge suggested">' + Math.round(sug.score * 100) + '% match</span> ';
                     html += '<span class="sug-name">' + esc(sugName) + '</span>';
+                    html += '<span class="suggestion-actions">';
                     html += '<button class="btn-accept" data-company="' + c.id + '" data-service="' + esc(svc) + '" data-target="' + esc(sug.id).replace(/"/g, '&quot;') + '">Accept</button>';
                     html += '<button class="btn-reject" data-dismiss="1" data-company="' + c.id + '" data-service="' + esc(svc) + '">Decline</button>';
+                    html += '</span>';
                     html += '</div>';
                 }
 
@@ -2161,34 +2206,12 @@
             });
         });
 
-        // Show/hide Save button when dropdown or input value changes
+        // Track edits as pending; they are saved together from the save bar.
         container.querySelectorAll('select[data-company], input[data-company]').forEach(function(el) {
-            el.addEventListener('change', function() {
-                var saveBtn = el.parentElement.querySelector('.btn-save-mapping');
-                if (saveBtn) saveBtn.style.display = (el.value !== el.dataset.original) ? 'inline-block' : 'none';
-            });
-            el.addEventListener('input', function() {
-                var saveBtn = el.parentElement.querySelector('.btn-save-mapping');
-                if (saveBtn) saveBtn.style.display = (el.value !== el.dataset.original) ? 'inline-block' : 'none';
-            });
+            el.addEventListener('change', function() { markPending(el); });
+            el.addEventListener('input', function() { markPending(el); });
         });
-
-        // Save button click
-        container.querySelectorAll('.btn-save-mapping').forEach(function(btn) {
-            btn.addEventListener('click', function() {
-                if (btn.disabled) return;
-                btn.disabled = true;
-                btn.textContent = 'Saving...';
-                var top = btn.closest('.mapping-service-top');
-                var input = top && top.querySelector('select, input');
-                if (input) {
-                    saveMapping(btn.dataset.saveCompany, btn.dataset.saveService, input.value);
-                } else {
-                    btn.disabled = false;
-                    btn.textContent = 'Save';
-                }
-            });
-        });
+        updateSavebar();
 
         // Show/hide toolbar buttons based on whether any suggestions are visible
         var visibleSuggestions = container.querySelectorAll('.btn-accept[data-target]');
@@ -2201,6 +2224,72 @@
         autoBtn.style.display = exactCount > 0 ? '' : 'none';
         if (exactCount > 0) autoBtn.textContent = 'Auto-map ' + exactCount + ' Exact Match' + (exactCount === 1 ? '' : 'es');
     }
+
+    // ── Unsaved edits and the save bar ──
+    function markPending(el) {
+        var key = el.dataset.company + ':' + el.dataset.service;
+        var box = el.closest('.mapping-service');
+        var top = box && box.querySelector('.mapping-service-top');
+        var changed = el.value !== el.dataset.original;
+        if (changed) pendingMappings[key] = el.value;
+        else delete pendingMappings[key];
+        if (box) box.classList.toggle('changed', changed);
+        var tag = top && top.querySelector('.mapping-unsaved');
+        if (changed && top && !tag) {
+            tag = document.createElement('span');
+            tag.className = 'mapping-unsaved';
+            tag.textContent = 'Unsaved';
+            top.appendChild(tag);
+        } else if (!changed && tag) {
+            tag.remove();
+        }
+        if (el.tagName === 'SELECT') {
+            var opt = el.options[el.selectedIndex];
+            el.title = opt && opt.value ? opt.text : '';
+        }
+        updateSavebar();
+    }
+
+    function updateSavebar() {
+        var n = Object.keys(pendingMappings).length;
+        var bar = document.getElementById('mappingSavebar');
+        if (!bar) return;
+        bar.hidden = n === 0;
+        document.getElementById('mappingSavebarText').textContent =
+            n + ' unsaved mapping change' + (n === 1 ? '' : 's');
+    }
+
+    function clearPending(items) {
+        items.forEach(function(item) { delete pendingMappings[item.company_id + ':' + item.service]; });
+    }
+
+    document.getElementById('mappingSaveAll').addEventListener('click', function() {
+        var items = Object.keys(pendingMappings).map(function(key) {
+            var i = key.indexOf(':');
+            return {company_id: key.slice(0, i), service: key.slice(i + 1), target_id: pendingMappings[key]};
+        });
+        if (!items.length) return;
+        var btn = this;
+        btn.disabled = true;
+        btn.textContent = 'Saving...';
+        bulkAccept(items, 'edits', function() {
+            btn.disabled = false;
+            btn.textContent = 'Save changes';
+        });
+    });
+
+    document.getElementById('mappingDiscard').addEventListener('click', function() {
+        pendingMappings = {};
+        renderMappings();
+    });
+
+    // Warn before leaving the page with unsaved mapping edits.
+    window.addEventListener('beforeunload', function(e) {
+        if (Object.keys(pendingMappings).length) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
 
     // ── Dismissed suggestions (persisted to sessionStorage) ──
     var DISMISSED_KEY = 'chatpsa_dismissed_suggestions';
@@ -2249,6 +2338,7 @@
                     if (!co.mapping) co.mapping = {};
                     co.mapping[mappingsData.targets[service].column] = targetId || null;
                 }
+                clearPending([{company_id: companyId, service: service}]);
                 renderMappings();
             } else {
                 alert('Failed: ' + (data.error || 'unknown'));
@@ -2278,7 +2368,7 @@
         return items;
     }
 
-    function bulkAccept(items, label) {
+    function bulkAccept(items, label, done) {
         if (!items.length) return;
         var indicator = document.getElementById('savingIndicator');
         indicator.classList.add('visible');
@@ -2299,12 +2389,18 @@
                         co.mapping[mappingsData.targets[item.service].column] = item.target_id || null;
                     }
                 });
+                clearPending(items);
                 renderMappings();
             } else {
-                alert('Bulk save failed: ' + (data.error || 'unknown'));
+                alert('Save failed: ' + (data.error || 'unknown') + ' (your changes are still here)');
             }
+            if (done) done();
         })
-        .catch(function() { indicator.classList.remove('visible'); alert('Network error'); });
+        .catch(function() {
+            indicator.classList.remove('visible');
+            alert('Network error (your changes are still here)');
+            if (done) done();
+        });
     }
 
     function acceptAllForCompany(companyId) {
