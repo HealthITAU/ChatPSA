@@ -20,6 +20,12 @@
             --success: #34d399;
             --warning: #fbbf24;
             --error: #f87171;
+            /* Unsaved mapping edits: solid blue so they stand out from the
+               purple accent used everywhere else. */
+            --unsaved: #3b82f6;
+            --unsaved-text: #60a5fa;
+            --unsaved-bar-bg: #3b82f6;
+            --unsaved-bar-text: #ffffff;
         }
         [data-theme="light"] {
             --bg: #f5f6f8;
@@ -32,6 +38,11 @@
             --success: #16a369;
             --warning: #d97706;
             --error: #dc2626;
+            /* A shade darker than dark mode's blue, for contrast on white. */
+            --unsaved: #2563eb;
+            --unsaved-text: #2563eb;
+            --unsaved-bar-bg: #2563eb;
+            --unsaved-bar-text: #ffffff;
         }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -358,13 +369,13 @@
             padding: 8px 10px; background: var(--bg); border: 1px solid var(--border);
             border-radius: 6px; font-size: 12px;
         }
-        .mapping-service.changed { border-color: var(--accent); }
+        .mapping-service.changed { border-color: var(--unsaved); }
         .mapping-service-top {
             display: flex; align-items: center; gap: 6px; min-width: 0;
         }
         .mapping-unsaved {
             margin-left: auto; font-size: 9px; font-weight: 600; text-transform: uppercase;
-            color: var(--accent); white-space: nowrap;
+            color: var(--unsaved-text); white-space: nowrap;
         }
         .mapping-suggestion {
             display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -423,8 +434,9 @@
             position: sticky; bottom: 12px; z-index: 20;
             display: flex; align-items: center; gap: 10px;
             margin-top: 12px; padding: 10px 14px;
-            background: var(--surface); border: 1px solid var(--accent); border-radius: 8px;
-            box-shadow: 0 6px 24px rgba(0,0,0,0.35); font-size: 13px;
+            background: var(--unsaved-bar-bg); color: var(--unsaved-bar-text);
+            border: 1px solid var(--unsaved); border-radius: 8px;
+            box-shadow: 0 6px 24px rgba(0,0,0,0.35); font-size: 13px; font-weight: 500;
         }
         .mapping-savebar[hidden] { display: none; }
         .mapping-savebar-text { margin-right: auto; }
@@ -433,6 +445,10 @@
             padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
         }
         .btn-save-mappings:hover { opacity: 0.9; }
+        /* The bar is solid blue, so invert its buttons. */
+        .mapping-savebar .btn-save-mappings { background: #fff; color: #1d4ed8; }
+        .mapping-savebar .btn-dismiss-all { border-color: rgba(255,255,255,0.7); color: #fff; }
+        .mapping-savebar .btn-dismiss-all:hover { background: rgba(255,255,255,0.12); }
         .btn-save-mappings:disabled { opacity: 0.5; cursor: not-allowed; }
         .suggestion-actions { display: flex; gap: 4px; margin-left: auto; }
         .btn-accept, .btn-reject {
