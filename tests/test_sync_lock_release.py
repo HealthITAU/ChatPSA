@@ -142,6 +142,31 @@ def test_cw_agreements_release_the_lock_before_each_additions_fetch(db_path, mon
     assert probes == [True, True, True]
 
 
+
+def test_cw_ticket_notes_release_the_lock_before_each_ticket_fetch(db_path, monkeypatch):
+    """One API call per ticket from the last 90 days, every hourly sync: the
+    largest source of long lock holds. Notes must still all be stored."""
+    from datetime import datetime, timezone
+    import sync_cw_data as cw
+    conn = cw.init_db(db_path)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    conn.executemany("INSERT INTO tickets (id, date_entered) VALUES (?, ?)",
+                     [(i, today) for i in (101, 102, 103)])
+    conn.commit()
+    probes = []
+
+    def fake_api_get(config, endpoint, params=None, **kw):
+        probes.append(can_write(db_path))
+        tid = int(endpoint.split("/")[2])
+        return [{"id": tid * 10 + k, "text": "note", "dateCreated": today} for k in range(2)]
+
+    monkeypatch.setattr(cw, "api_get", fake_api_get)
+    total, synced = cw.sync_ticket_notes({}, conn)
+    stored = conn.execute("SELECT COUNT(*) FROM ticket_notes").fetchone()[0]
+    conn.close()
+    assert probes == [True, True, True]
+    assert synced and total == 6 and stored == 6
+
 # ── CIPP licenses ────────────────────────────────────────────────────────────
 
 def test_cipp_licenses_release_the_lock_during_each_tenant_fetch(db_path, monkeypatch):

@@ -1138,27 +1138,28 @@ def sync_ticket_notes(config, conn):
     ).fetchall()]
     print(f"  Fetching notes for {len(ticket_ids)} recent tickets...")
 
+    # Fetch, write, commit — one ticket at a time, so the write lock is never
+    # held across the next API call. (Committing every N rows instead kept it
+    # held across many per-ticket calls, blocking the app and other syncs.)
     total = 0
-    batch = 0
     for ticket_id in ticket_ids:
         notes = api_get(
             config,
             f"service/tickets/{ticket_id}/notes",
             {"orderBy": "dateCreated asc"},
         )
+        rows = []
         for n in notes:
             try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO ticket_notes VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    extract_ticket_note(n, ticket_id),
-                )
-                total += 1
-                batch += 1
-                batch = _batch_commit(conn, batch)
+                rows.append(extract_ticket_note(n, ticket_id))
             except Exception as e:
                 print(f"  Warning: Skipped note {n.get('id')} on ticket {ticket_id}: {e}", file=sys.stderr)
+        if rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO ticket_notes VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+            conn.commit()
+            total += len(rows)
 
-    conn.commit()
     print(f"  Stored {total} notes across {len(ticket_ids)} tickets")
     return total, True  # (count, actually_synced)
 
