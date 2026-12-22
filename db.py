@@ -1357,6 +1357,11 @@ CONFIGURABLE_SETTINGS = {
                                   "description": "Full OAuth2 token endpoint URL. If blank, derived from CIPP Tenant ID.",
                                   "group": "CIPP / Microsoft 365",
                                   "validate": {"type": "url", "allow_empty": True}},
+    "cipp_scope":                {"env": "CIPP_SCOPE",                "label": "CIPP Scope",                    "default": "",
+                                  "description": "OAuth scope for the CIPP API. Leave blank to use \"<CIPP Client ID>/.default\". "
+                                                 "Newer CIPP setups use a separate API app: if Test Connection says CIPP "
+                                                 "expects a different scope, paste the one it shows here.",
+                                  "group": "CIPP / Microsoft 365"},
     # ── Duo Security ─────────────────────────────────────────────────────────
     "duo_ikey":                  {"env": "DUO_IKEY",                  "label": "Duo Integration Key",           "default": "",
                                   "description": "Duo Admin API integration key. Create an Admin API application in the Duo Admin Panel.",

@@ -1403,39 +1403,43 @@ def api_admin_test_connection():
 
     try:
         if service == "cipp":
-            api_url = get_setting("cipp_api_url")
-            client_id = get_setting("cipp_client_id")
-            client_secret = get_setting("cipp_client_secret")
-            tenant_id = get_setting("cipp_tenant_id")
-            token_url = get_setting("cipp_token_url")
-
-            if not all([api_url, client_id, client_secret]):
-                return jsonify({"ok": False, "message": "Missing required CIPP credentials."})
-
-            if not token_url:
-                if not tenant_id:
-                    return jsonify({"ok": False, "message": "Either Token URL or Tenant ID is required."})
-                token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
-
-            scope = f"{client_id}/.default"
-
+            # Same settings resolution as the sync, so the two cannot disagree.
             import requests as req
-            # Step 1: Get OAuth token
-            token_resp = req.post(token_url, data={
-                "client_id": client_id, "client_secret": client_secret,
-                "scope": scope, "grant_type": "client_credentials",
+            from sync_cipp_data import resolve_config, auth_hint
+            cfg, missing = resolve_config()
+            if missing:
+                return jsonify({"ok": False, "message": "Missing CIPP settings: " + ", ".join(missing)})
+
+            # Step 1: Get OAuth token (not the sync's cached get_token: a
+            # cached token would outlive a settings change in this process)
+            token_resp = req.post(cfg["token_url"], data={
+                "client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
+                "scope": cfg["scope"], "grant_type": "client_credentials",
             }, timeout=15)
-            token_resp.raise_for_status()
+            if token_resp.status_code != 200:
+                try:
+                    err = token_resp.json()
+                    detail = (err.get("error_description") or err.get("error") or "").split("\r\n")[0]
+                except ValueError:
+                    detail = token_resp.text[:200]
+                return jsonify({"ok": False, "message":
+                                f"Could not get a token (HTTP {token_resp.status_code}) for scope "
+                                f"{cfg['scope']}: {detail[:250]}"})
             token = token_resp.json().get("access_token")
             if not token:
                 return jsonify({"ok": False, "message": "OAuth token request succeeded but no access_token returned."})
 
             # Step 2: Call ListTenants
             tenants_resp = req.get(
-                f"{api_url.rstrip('/')}/ListTenants",
+                f"{cfg['api_url']}/ListTenants",
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-                timeout=30,
+                timeout=60,
             )
+            if tenants_resp.status_code == 401:
+                hint = auth_hint(tenants_resp, cfg)
+                return jsonify({"ok": False, "message": "CIPP rejected the token (401). " + (
+                    hint or "The token's app matches; check the API client is enabled in CIPP "
+                            "and its Azure configuration has been saved.")})
             tenants_resp.raise_for_status()
             tenants = tenants_resp.json()
             count = len(tenants) if isinstance(tenants, list) else 0

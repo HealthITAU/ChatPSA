@@ -41,6 +41,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -132,8 +133,12 @@ def _get(key, env_name):
     return val
 
 
-def load_config():
-    """Load CIPP credentials from DB settings (Admin UI) or environment variables.
+def resolve_config():
+    """Resolve CIPP settings. Returns (config, missing_names).
+
+    Shared by the sync and the web app's Test Connection, so the two can never
+    use different settings (they did: Test Connection hard-coded the scope and
+    ignored CIPP_SCOPE). Never exits; load_config() is the sync's wrapper.
 
     Checks DB-managed settings first (set via Admin → Settings), then falls
     back to environment variables.
@@ -143,14 +148,17 @@ def load_config():
       2. cipp_tenant_id setting / CIPP_TENANT_ID env var → construct Azure AD endpoint
 
     Scope resolution order:
-      1. CIPP_SCOPE env var  (no Admin UI setting for scope)
-      2. Auto-derive as  "{client_id}/.default" (Azure AD client credentials default)
+      1. cipp_scope setting / CIPP_SCOPE env var
+      2. "{client_id}/.default". Fine when CIPP's API app is the client's own
+         app; recreated integrations use a separate API app, whose ID CIPP
+         returns in the WWW-Authenticate header of a 401 (see auth_hint()).
     """
     api_url       = _get("cipp_api_url",       "CIPP_API_URL")
     client_id     = _get("cipp_client_id",     "CIPP_CLIENT_ID")
     client_secret = _get("cipp_client_secret", "CIPP_CLIENT_SECRET")
     token_url     = _get("cipp_token_url",     "CIPP_TOKEN_URL")
     tenant_id     = _get("cipp_tenant_id",     "CIPP_TENANT_ID")
+    scope         = _get("cipp_scope",         "CIPP_SCOPE")
 
     required_names = []
     if not api_url:
@@ -162,23 +170,45 @@ def load_config():
     if not token_url and not tenant_id:
         required_names.append("CIPP_TOKEN_URL (or CIPP_TENANT_ID)")
 
+    if not token_url and tenant_id:
+        token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
+
+    config = {
+        "api_url":       (api_url or "").rstrip("/"),
+        "token_url":     token_url,
+        "client_id":     client_id,
+        "client_secret": client_secret,
+        "scope":         scope or f"{client_id}/.default",
+    }
+    return config, required_names
+
+
+def load_config():
+    """resolve_config() for the sync: exits 10 when settings are missing."""
+    config, required_names = resolve_config()
     if required_names:
         print(f"ERROR: Missing required settings: {', '.join(required_names)}", file=sys.stderr)
         print("Set them via Admin → Settings or .env and restart this container.", file=sys.stderr)
         sys.exit(10)
+    return config
 
-    if not token_url:
-        token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
 
-    scope = os.environ.get("CIPP_SCOPE") or f"{client_id}/.default"
+def auth_hint(response, config):
+    """Explain a 401 from CIPP when the token was for the wrong app.
 
-    return {
-        "api_url":       api_url.rstrip("/"),
-        "token_url":     token_url,
-        "client_id":     client_id,
-        "client_secret": client_secret,
-        "scope":         scope,
-    }
+    CIPP's Azure front door (App Service authentication) rejects the token
+    before CIPP runs, so nothing reaches CIPP's Logbook. Its WWW-Authenticate
+    header names the app it accepts tokens for (resource_id). If that is not
+    the app our scope asks for, say which scope to use. Returns "" otherwise.
+    """
+    m = re.search(r'resource_id="([^"]+)"', response.headers.get("WWW-Authenticate", ""))
+    if not m:
+        return ""
+    expected = m.group(1)
+    if expected in (config.get("scope") or ""):
+        return ""
+    return (f"CIPP expects tokens for app {expected}. Set CIPP Scope to "
+            f"{expected}/.default in Admin → Settings.")
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -218,6 +248,11 @@ def api_get(config, endpoint, params=None, retries=3):
     for attempt in range(retries):
         try:
             r = requests.get(url, headers=headers, params=params or {}, timeout=120)
+            if r.status_code == 401:
+                # Retrying cannot fix an auth rejection; fail now and say why.
+                hint = auth_hint(r, config)
+                raise RuntimeError(f"{endpoint}: 401 Unauthorized from CIPP. "
+                                   + (hint or "Check the CIPP API client and its settings."))
             r.raise_for_status()
             break
         except requests.RequestException as e:
