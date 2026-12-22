@@ -1106,6 +1106,9 @@ def _notes_synced_recently(conn, hours=12):
         return False
 
 
+NOTES_MAX_CONSECUTIVE_FAILURES = 10
+
+
 def sync_ticket_notes(config, conn):
     """Sync notes for recent/open tickets only.
 
@@ -1142,12 +1145,28 @@ def sync_ticket_notes(config, conn):
     # held across the next API call. (Committing every N rows instead kept it
     # held across many per-ticket calls, blocking the app and other syncs.)
     total = 0
+    failed = 0
+    consecutive_failures = 0
     for ticket_id in ticket_ids:
-        notes = api_get(
-            config,
-            f"service/tickets/{ticket_id}/notes",
-            {"orderBy": "dateCreated asc"},
-        )
+        try:
+            notes = api_get(
+                config,
+                f"service/tickets/{ticket_id}/notes",
+                {"orderBy": "dateCreated asc"},
+            )
+        except Exception as e:
+            # One bad ticket (e.g. deleted or merged in CW since the ticket
+            # sync) used to abort the whole run, leaving every remaining
+            # ticket's notes stale until the next run. Skip it and carry on,
+            # but stop if calls keep failing: that is an outage, not a ticket.
+            failed += 1
+            consecutive_failures += 1
+            print(f"  Warning: notes for ticket {ticket_id} failed: {e}", file=sys.stderr)
+            if consecutive_failures >= NOTES_MAX_CONSECUTIVE_FAILURES:
+                raise RuntimeError(f"Notes sync stopped after {consecutive_failures} failed "
+                                   f"tickets in a row (last: {e})") from e
+            continue
+        consecutive_failures = 0
         rows = []
         for n in notes:
             try:
@@ -1160,7 +1179,8 @@ def sync_ticket_notes(config, conn):
             conn.commit()
             total += len(rows)
 
-    print(f"  Stored {total} notes across {len(ticket_ids)} tickets")
+    print(f"  Stored {total} notes across {len(ticket_ids)} tickets"
+          + (f" ({failed} ticket(s) skipped after errors)" if failed else ""))
     return total, True  # (count, actually_synced)
 
 
