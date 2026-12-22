@@ -12,7 +12,9 @@ All business logic lives in:
   routes.py   — web and API routes (Blueprint)
 """
 import argparse
+import logging
 import os
+import sqlite3
 from flask import Flask, jsonify, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -95,7 +97,16 @@ app.register_blueprint(main_bp)
 seed_initial_examples()
 
 # Create timeline + feature_access tables if they don't exist.
-init_timeline_tables()
+# Bounded wait: gunicorn kills a worker that takes over 120s to boot, and a sync
+# can hold the cw_data.db write lock for a while. On an existing install these
+# tables already exist, so log and carry on rather than crash-loop the
+# container (which is what happened while the Duo sync held the lock).
+try:
+    init_timeline_tables(attempts=2, lock_timeout=20)
+except sqlite3.OperationalError as e:
+    logging.getLogger("chatpsa.app").error(
+        "Startup table check skipped — cw_data.db was locked (%s). Existing installs "
+        "are unaffected; on a brand-new install, restart the app once syncs are idle.", e)
 
 # Pre-populate the permissions user list from CW members and usage history
 # so admins see the full team without waiting for each person to sign in.

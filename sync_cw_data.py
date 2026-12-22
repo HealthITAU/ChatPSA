@@ -914,6 +914,7 @@ def sync_agreements(config, conn):
         # Fetch additions for each agreement
         aid = a.get("id")
         if aid:
+            conn.commit()  # release the write lock before the API call
             additions = api_get(config, f"finance/agreements/{aid}/additions")
             for aa in additions:
                 try:

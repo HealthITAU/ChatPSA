@@ -609,13 +609,14 @@ def save_query_themes(themes):
         conn.close()
 
 
-def init_timeline_tables(conn=None):
+def init_timeline_tables(conn=None, attempts=5, lock_timeout=30):
     """Create timeline_events, timeline_meta, and feature_access tables.
 
     Called at app startup and by parse_timeline.py before its first run.
     Safe to call repeatedly — all statements use IF NOT EXISTS.
     Retries on database-locked errors since sync containers may hold the
-    WAL lock during startup.
+    WAL lock during startup. Worst-case wait is about
+    attempts × (lock_timeout + 2) seconds.
     """
     import time as _time
     close_after = False
@@ -623,21 +624,23 @@ def init_timeline_tables(conn=None):
         import os
         if not os.path.exists(DB_PATH):
             return
-        conn = sqlite3.connect(DB_PATH, timeout=30)
+        conn = sqlite3.connect(DB_PATH, timeout=lock_timeout)
         close_after = True
 
-    for _attempt in range(5):
-        try:
-            _init_timeline_tables_inner(conn)
-            break
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e) and _attempt < 4:
-                _time.sleep(2)
-                continue
-            raise
-
-    if close_after:
-        conn.close()
+    try:
+        for _attempt in range(attempts):
+            try:
+                _init_timeline_tables_inner(conn)
+                break
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e) and _attempt < attempts - 1:
+                    conn.rollback()
+                    _time.sleep(2)
+                    continue
+                raise
+    finally:
+        if close_after:
+            conn.close()
 
 
 def _init_timeline_tables_inner(conn):

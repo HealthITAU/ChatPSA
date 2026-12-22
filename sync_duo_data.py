@@ -343,6 +343,11 @@ def main():
                     (account_id, account_name, child_host, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
                 )
 
+                # Release the write lock before the API call. The INSERT above
+                # opened a transaction; held across 121 accounts' API calls it
+                # blocked every other writer (app startup, settings saves) for
+                # the whole ~90s sync.
+                conn.commit()
                 try:
                     # Step 2: Fetch users using parent creds + child hostname
                     print(f"  Syncing {account_name} ({account_id})...")
@@ -355,6 +360,9 @@ def main():
                     conn.commit()
 
                 except Exception as e:
+                    # Drop a half-done replacement (users deleted, not re-added)
+                    # rather than letting the next commit save it.
+                    conn.rollback()
                     msg = f"{account_name}: {e}"
                     print(f"  ERROR syncing {msg}", file=sys.stderr)
                     errors.append(msg)

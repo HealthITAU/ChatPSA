@@ -387,6 +387,7 @@ def sync_one_type(config, ep, tenants, known_hashes, now_iso, conn):
         if not tid:
             continue
 
+        conn.commit()  # release the write lock before the API call
         try:
             raw_items = api_get(config, ep["endpoint"], {"TenantFilter": tid})
         except Exception as e:
@@ -594,6 +595,7 @@ def sync_licenses(config, conn):
     for tenant in tenants:
         tid = tenant[0]
         tname = tenant[1] or tid
+        conn.commit()  # release the write lock before the API call
         try:
             licenses = api_get(config, "ListLicenses", {"TenantFilter": tid})
         except Exception as e:
