@@ -5,7 +5,9 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
+from functools import wraps
 from datetime import datetime
 
 from config import (DB_PATH, HELPDESK_BOARD, MAX_ROWS,
@@ -1087,6 +1089,43 @@ def get_db_readonly():
     return conn
 
 
+def _ttl_cached(seconds):
+    """Memoise a no-argument function's result for `seconds`, per process.
+
+    Only non-empty results are kept, so "no database yet" is retried at once.
+    The work runs outside the lock: two requests may both refresh at expiry,
+    which is harmless, while neither blocks the other on a slow refresh.
+    """
+    def decorate(fn):
+        state = {"value": None, "at": float("-inf")}
+        lock = threading.Lock()
+
+        @wraps(fn)
+        def cached():
+            with lock:
+                if state["value"] and time.monotonic() - state["at"] < seconds:
+                    return state["value"]
+            value = fn()
+            if value and not value.startswith("No database found"):
+                with lock:
+                    state["value"], state["at"] = value, time.monotonic()
+            return value
+
+        def cache_clear():
+            with lock:
+                state["value"], state["at"] = None, float("-inf")
+        cached.cache_clear = cache_clear
+        return cached
+    return decorate
+
+
+# The schema text counts every table's rows (a full scan of each table on the
+# 3+ GB cw_data.db) and was rebuilt on every chat turn. Five minutes matches
+# the prompt-cache window; row counts and the last-sync line are informational.
+_SCHEMA_TTL_S = 300
+
+
+@_ttl_cached(_SCHEMA_TTL_S)
 def get_schema_description():
     """Get a human-readable description of the database schema."""
     conn = get_db()
@@ -1118,6 +1157,7 @@ def get_schema_description():
     return "\n\n".join(schema_parts) + f"\n\n{sync_info}"
 
 
+@_ttl_cached(_SCHEMA_TTL_S)
 def get_sample_data():
     """Get a small sample of data to help Claude understand the data shape."""
     conn = get_db()
