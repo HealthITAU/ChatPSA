@@ -18,7 +18,7 @@ import sqlite3
 from flask import Flask, jsonify, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from config import APP_DIR, DB_PATH, AZURE_ENABLED, MEMORIES_DB_PATH, is_azure_enabled
+from config import APP_DIR, DB_PATH, MEMORIES_DB_PATH, is_azure_enabled
 from db import get_or_create_secret_key, seed_initial_examples, init_timeline_tables, seed_known_users, seed_app_settings, validate_azure_credentials_on_startup
 from memory_routes import memory_bp
 from memory_store import init_memories
