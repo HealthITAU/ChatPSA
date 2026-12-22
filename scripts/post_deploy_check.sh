@@ -3,26 +3,36 @@
 #
 #   cd /opt/litechat && bash scripts/post_deploy_check.sh        # health + unit tests
 #   bash scripts/post_deploy_check.sh --prompts                  # ...plus chat prompt checks
+#   bash scripts/post_deploy_check.sh --prompts --repeat 3       # each prompt 3 times (rates)
+#   bash scripts/post_deploy_check.sh --prompts --company "Acme" # choose the test client
 #   bash scripts/post_deploy_check.sh --no-unit                  # skip unit tests
 #
 # Without --prompts it is read-only. --prompts asks the agent ~10 real
 # questions (calls Claude, so it costs a little) and writes conversation rows
-# under a test user, deleted at the end. See scripts/prompt_check.py.
+# under a test user, deleted at the end. Hard checks PASS/FAIL; judgement
+# checks are REVIEW flags; the full transcript (questions, answers, SQL, a
+# verdict box per answer) is saved to ~/chatpsa-prompt-checks/ for a human
+# to label. See scripts/prompt_check.py.
 #
 # Exit code: 0 if no check failed (warnings allowed), 1 otherwise.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
-RUN_UNIT=1; RUN_PROMPTS=0
-for arg in "$@"; do
-  case "$arg" in
+RUN_UNIT=1; RUN_PROMPTS=0; REPEAT=1; COMPANY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
     --no-unit) RUN_UNIT=0;;
     --prompts) RUN_PROMPTS=1;;
-    *) echo "Unknown option: $arg (use --prompts, --no-unit)"; exit 2;;
+    --repeat)  REPEAT="${2:-}"; shift
+               case "$REPEAT" in ''|*[!0-9]*) echo "--repeat needs a number"; exit 2;; esac;;
+    --company) COMPANY="${2:-}"; shift;;
+    *) echo "Unknown option: $1 (use --prompts, --repeat N, --company NAME, --no-unit)"; exit 2;;
   esac
+  shift
 done
+TRANSCRIPT=""
 
-PASS=0; FAIL=0; WARN=0
+PASS=0; FAIL=0; WARN=0; REVIEW=0
 ok()   { echo "  PASS  $*"; PASS=$((PASS+1)); }
 bad()  { echo "  FAIL  $*"; FAIL=$((FAIL+1)); }
 warn() { echo "  WARN  $*"; WARN=$((WARN+1)); }
@@ -39,7 +49,9 @@ tally() {
     level=${line%% *}; rest=${line#* }
     case "$level" in
       PASS) ok "$rest";; FAIL) bad "$rest";; WARN) warn "$rest";;
+      REVIEW) echo "  REVIEW $rest"; REVIEW=$((REVIEW+1));;
       info) echo "  info  $rest";;
+      MD) [ -n "$TRANSCRIPT" ] && printf '%s\n' "${line#MD }" >> "$TRANSCRIPT";;
       *) echo "        $line"; case "$line" in Traceback*) tb=1;; esac;;
     esac
   done
@@ -152,10 +164,17 @@ if [ "$RUN_UNIT" = 1 ]; then
 fi
 
 if [ "$RUN_PROMPTS" = 1 ]; then
-  head_ "Chat prompts (real model and data; takes a few minutes)"
-  tally < <(docker compose exec -T -u appuser chatpsa python - < scripts/prompt_check.py 2>&1)
+  head_ "Chat prompts (real model and data; a few minutes per run)"
+  # Transcripts hold client names and ticket content: keep them private and
+  # out of the repo.
+  dir="$HOME/chatpsa-prompt-checks"; mkdir -p "$dir"; chmod 700 "$dir"
+  TRANSCRIPT="$dir/$(date +%Y%m%d-%H%M%S).md"; : > "$TRANSCRIPT"; chmod 600 "$TRANSCRIPT"
+  tally < <(docker compose exec -T -u appuser -e PROMPT_REPEAT="$REPEAT" -e PROMPT_COMPANY="$COMPANY" \
+              chatpsa python - < scripts/prompt_check.py 2>&1)
+  echo "  info  transcript: $TRANSCRIPT"
 fi
 
 echo
-echo "Summary: $PASS passed, $WARN warnings, $FAIL failed"
+echo "Summary: $PASS passed, $WARN warnings, $FAIL failed, $REVIEW to review"
+[ -n "$TRANSCRIPT" ] && echo "Transcript for review: $TRANSCRIPT"
 [ "$FAIL" -eq 0 ]
