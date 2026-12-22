@@ -146,16 +146,16 @@ def _norm(s):
 def pick_company():
     """A client with an active agreement and open tickets, never the MSP itself.
 
-    The busiest company is usually the MSP's own (internal tickets), and its
-    name can differ in spacing from the app name ("HealthIT" vs "Health IT"),
-    so compare names with spaces and punctuation removed.
+    The MSP's own company comes from the Your company name setting. If that is
+    blank, fall back to guessing from the app name, comparing names without
+    spaces or punctuation ("HealthIT" vs "Health IT PSA").
     """
     forced = os.environ.get("PROMPT_COMPANY", "").strip()
     if forced:
         return forced
     from db import execute_sql
-    from settings import get_setting
-    own = _norm(get_setting("app_name", "")).replace("psa", "")
+    from settings import get_msp_company_name, get_setting
+    own = _norm(get_msp_company_name()) or _norm(get_setting("app_name", "")).replace("psa", "")
     r = execute_sql("""
         SELECT t.company_name, COUNT(*) AS n FROM tickets t
         JOIN agreements a ON a.company_id = t.company_id

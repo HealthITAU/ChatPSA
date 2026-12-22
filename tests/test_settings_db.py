@@ -325,3 +325,21 @@ def test_unreadable_legacy_after_migration_does_not_block_saves(paths, monkeypat
     monkeypatch.setattr(settings, "_read_legacy_rows",
                         lambda: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
     assert settings.set_setting("app_name", "Still saves", "admin@x")
+
+
+
+def test_first_read_uses_the_db_even_just_after_boot(paths):
+    """The cache started at monotonic 0, so a process within 30s of host boot
+    skipped the DB on its first reads and silently used env/defaults. Runs a
+    fresh interpreter so the module's real starting state is tested."""
+    import subprocess
+    legacy, new = paths
+    _make_legacy(legacy, [("app_name", "Acme PSA", "admin@x")])
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = ("import time; time.monotonic = lambda: 5.0\n"
+            "import settings; print(settings.get_setting('app_name'))")
+    env = {**os.environ, "CW_DB_PATH": legacy, "SETTINGS_DB_PATH": new}
+    env.pop("APP_NAME", None)
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.strip().splitlines()[-1] == "Acme PSA", out.stderr

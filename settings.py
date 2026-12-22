@@ -36,7 +36,8 @@ ENV_OVERRIDE = os.environ.get("ENV_OVERRIDE", "").lower() in ("true", "1", "yes"
 
 # ── In-process cache ─────────────────────────────────────────────────────────
 _cache: dict = {}       # key -> value (string)
-_cache_ts: float = 0    # monotonic timestamp of last refresh
+_cache_ts: float = float("-inf")    # monotonic time of last refresh; -inf = never
+                                     # (0 would skip the first refresh within 30s of host boot)
 _CACHE_TTL = 30         # seconds
 
 
@@ -276,6 +277,14 @@ def get_setting_int(key: str, default: int = 0) -> int:
         return int(get_setting(key, str(default)))
     except (ValueError, TypeError):
         return default
+
+
+def get_msp_company_name() -> str:
+    """The MSP's own company as named in ConnectWise, or "" if not set.
+
+    Newlines are collapsed: the value is placed into the agent's system prompt.
+    """
+    return " ".join((get_setting("msp_company_name", "") or "").split())
 
 
 def get_setting_list(key: str) -> list[str]:

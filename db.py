@@ -1297,7 +1297,11 @@ def validate_setting(key, value):
 CONFIGURABLE_SETTINGS = {
     # ── Application ──────────────────────────────────────────────────────────
     "app_name":                  {"env": "APP_NAME",                  "label": "Application name",              "default": "ChatPSA",
-                                  "description": "Display name shown in the nav bar, browser tab, and AI system prompt."},
+                                  "description": "Display name shown in the nav bar and browser tab. Also used as the MSP's name in the AI system prompt when Your company name is blank."},
+    "msp_company_name":          {"env": "MSP_COMPANY_NAME",          "label": "Your company name",             "default": "",
+                                  "description": "Your MSP's own company exactly as it is named in ConnectWise (e.g. HealthIT). "
+                                                 "The agent treats it as your company: its tickets are internal work and it is never "
+                                                 "counted as a client. Also excluded from trend and anomaly analysis."},
     "docs_base_url":             {"env": "DOCS_BASE_URL",             "label": "Documentation URL",             "default": "",
                                   "description": "Base URL for documentation links in the admin UI. Set to your GitHub repo URL, e.g. https://github.com/yourorg/ChatPSA/blob/main. Leave blank to hide doc links.",
                                   "help_url": "docs/administration.md#documentation-links",
