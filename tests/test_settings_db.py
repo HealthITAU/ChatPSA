@@ -140,8 +140,10 @@ def test_concurrent_first_boot_workers_both_succeed(paths):
         except Exception as e:      # pragma: no cover - surfaced below
             errors.append(e)
     threads = [threading.Thread(target=boot) for _ in range(4)]
-    [th.start() for th in threads]
-    [th.join() for th in threads]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
     assert errors == []
     assert _settings_rows(new)["app_name"] == "Acme PSA"
 

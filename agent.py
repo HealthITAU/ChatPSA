@@ -356,14 +356,17 @@ SQL_TOOL = {
 MEMORY_TOOLS.append(SQL_TOOL)
 
 # Fenced-block fallback: matches ```sql SELECT/WITH ...``` (leading -- comments ok).
-_SQL_BLOCK_SRC      = r'```(?:sql)?\s*((?:--[^\n]*\n\s*)*(?:SELECT|WITH)\b[\s\S]*?)\s*```'
-_SQL_BLOCK_RE       = re.compile(_SQL_BLOCK_SRC, re.DOTALL | re.IGNORECASE)
-_SQL_BLOCK_STRIP_RE = re.compile(r'\s*' + _SQL_BLOCK_SRC, re.DOTALL | re.IGNORECASE)
+# No \s* next to the lazy body or before the fence: overlapping whitespace
+# quantifiers made matching quadratic on long whitespace. Callers .strip() the
+# captured SQL.
+_SQL_BLOCK_RE = re.compile(r'```(?:sql)?\s*((?:--[^\n]*\n\s*)*(?:SELECT|WITH)\b[\s\S]*?)```',
+                           re.DOTALL | re.IGNORECASE)
+_BLANK_LINES_RE = re.compile(r'\n{3,}')
 
 
 def _strip_sql_block(text):
     """Remove ```sql ... ``` blocks so already-run SQL never reaches the user."""
-    return _SQL_BLOCK_STRIP_RE.sub('', text or '').strip()
+    return _BLANK_LINES_RE.sub('\n\n', _SQL_BLOCK_RE.sub('', text or '')).strip()
 
 
 def _run_sql_tool(tool_input, sql_runs, max_calls):

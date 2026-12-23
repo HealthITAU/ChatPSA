@@ -1054,10 +1054,11 @@ def check_company_name(name):
             return ""   # companies table not created yet (fresh install)
         # Same name ignoring case, spaces, dots and hyphens, then a looser
         # match on the first word.
-        squashed = "lower(replace(replace(replace(name, ' ', ''), '.', ''), '-', ''))"
         key = "".join(ch for ch in name.lower() if ch not in " .-")
-        rows = conn.execute(f"SELECT name FROM companies WHERE {squashed} = ? ORDER BY name LIMIT 3",
-                            (key,)).fetchall()
+        rows = conn.execute(
+            "SELECT name FROM companies "
+            "WHERE lower(replace(replace(replace(name, ' ', ''), '.', ''), '-', '')) = ? "
+            "ORDER BY name LIMIT 3", (key,)).fetchall()
         if not rows:
             rows = conn.execute("SELECT name FROM companies WHERE name LIKE ? ORDER BY name LIMIT 3",
                                 (f"%{name.split()[0]}%",)).fetchall()

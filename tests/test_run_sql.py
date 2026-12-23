@@ -120,8 +120,8 @@ def text(t):
     return Blk(type="text", text=t)
 
 
-def tool(name, inp, id="t1"):
-    return Blk(type="tool_use", name=name, input=inp, id=id)
+def tool(name, inp, tool_id="t1"):
+    return Blk(type="tool_use", name=name, input=inp, id=tool_id)
 
 
 @pytest.fixture
@@ -204,8 +204,8 @@ def test_fenced_block_fallback_still_executes(drive):
 
 def test_unsolicited_memory_write_alongside_a_query_is_still_blocked(drive):
     out = drive(
-        [Resp([tool("store_memory", {}, id="a"),
-               tool("run_sql", {"sql": "SELECT 1"}, id="b")], stop="tool_use"),
+        [Resp([tool("store_memory", {}, tool_id="a"),
+               tool("run_sql", {"sql": "SELECT 1"}, tool_id="b")], stop="tool_use"),
          Resp([text("Done.")])],
         [ROWS])
     assert out["queries"][0]["row_count"] == 2
@@ -283,3 +283,21 @@ def test_extract_text_skips_thinking_blocks():
 
 def test_extract_text_of_thinking_only_response_is_empty():
     assert agent._extract_text([Blk(type="thinking", thinking="...")]) == ""
+
+
+def test_sql_block_regex_is_linear_on_long_whitespace():
+    """Codacy flagged the fenced-SQL regex; overlapping \\s* made it quadratic."""
+    import time
+    from agent import _strip_sql_block, _SQL_BLOCK_RE
+    for text in (" " * 50000, "```sql SELECT" + " " * 50000):
+        start = time.monotonic()
+        _strip_sql_block(text)
+        _SQL_BLOCK_RE.search(text)
+        assert time.monotonic() - start < 0.5
+
+
+def test_strip_sql_block_still_removes_blocks():
+    from agent import _strip_sql_block, _SQL_BLOCK_RE
+    text = "Here you go.\n\n```sql\n-- tickets\nSELECT 1\n```\n\nThat's 1 row."
+    assert _strip_sql_block(text) == "Here you go.\n\nThat's 1 row."
+    assert _SQL_BLOCK_RE.search(text).group(1).strip() == "-- tickets\nSELECT 1"
