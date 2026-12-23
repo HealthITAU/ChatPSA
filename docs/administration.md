@@ -42,12 +42,14 @@ Core settings that control the application's identity and behaviour:
 | Setting | Env var | Description |
 |---------|---------|-------------|
 | App Name | `APP_NAME` | Display name shown in the UI and the AI system prompt |
+| Your company name | `COMPANY_NAME` | Your own company exactly as named in ConnectWise. The agent treats its tickets as internal work and never counts it as a client; Trends leave it out. Checked against ConnectWise on save. See [Your own company](features.md#your-own-company) |
+| Check for updates | `UPDATE_CHECK` | `true` shows admins a banner when a newer ChatPSA release is published. Off by default. See [Update notices](#update-notices) |
 | Documentation URL | `DOCS_BASE_URL` | Base URL for contextual documentation links (see [Documentation Links](#documentation-links) below) |
 | Helpdesk Board | `HELPDESK_BOARD` | Primary ConnectWise board used for anomaly detection |
 | Timezone | `APP_TZ_NAME` | IANA timezone name (e.g. Australia/Brisbane). Handles DST automatically. |
-| Claude Model | `CLAUDE_MODEL` | Which Anthropic model to use for chat queries |
-| Max Tokens | `CLAUDE_MAX_TOKENS` | Maximum token length per AI response (100–32,000) |
-| Exclude Companies | `TRENDS_EXCLUDE_COMPANIES` | Companies to exclude from trend/anomaly queries |
+| Claude Model | `CLAUDE_MODEL` | Which Anthropic model to use for chat queries: `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6` (default), `claude-haiku-5-5` or `claude-haiku-4-5` |
+| Max Tokens | `CLAUDE_MAX_TOKENS` | Maximum token length per AI response (100–32,000). Claude 5 models think before answering and that counts against this limit, so a warning appears if a Claude 5 model is selected with less than 8,192 |
+| Exclude Companies | `TRENDS_EXCLUDE_COMPANIES` | Companies to exclude from trend/anomaly queries. Your company name is excluded automatically |
 | High Priorities | `TRENDS_HIGH_PRIORITIES` | Priority names that trigger the stale-priority anomaly |
 
 ### Feature settings
@@ -56,9 +58,15 @@ Non-credential settings grouped by feature (e.g., Timeline). These control featu
 
 ### Integration credentials
 
-Each integration (CIPP, Duo, Huntress, ThreatLocker) has its own card showing all required credentials. A status indicator shows whether the integration is **Configured** (all credentials set) or **Not configured** (one or more missing).
+Each integration (CIPP, Duo, Huntress, ThreatLocker) has its own card showing all required credentials. A status indicator shows whether the integration is **Configured** (all credentials set) or **Not configured** (one or more missing). Optional secrets, such as the Authentication card's **Previous Client Secret** (empty until you rotate a secret), don't affect the status.
 
 Each integration card includes a **Test Connection** button that makes a live API call to verify the credentials work. The result is displayed inline — a success message with details (e.g., tenant count) or an error with the failure reason.
+
+### Update notices
+
+When **Check for updates** is `true`, admins see a blue banner at the top of each page when a newer ChatPSA release is published on GitHub (`HealthITAU/ChatPSA`). The banner links to the release notes and can be dismissed; it returns only when a later release comes out.
+
+The check runs about once a day (an hour after a failed attempt). It only reports: nothing is downloaded or installed, and updating is still done as described in the [Maintenance Guide](maintenance.md#updating). It is off by default because it is the only part of ChatPSA that contacts GitHub. Only published GitHub releases count, not bare tags or pre-releases.
 
 ### ENV_OVERRIDE mode
 
@@ -102,6 +110,8 @@ Each data source gets a status card showing:
 - **Row counts** — how many records are in each table for that source (e.g., tickets, time entries, companies)
 - **Status indicator** — whether the sync is healthy, stale, or has never run
 
+A table marked **interrupted** (amber) means its last run never finished, usually because the container was restarted or rebuilt mid-sync. It isn't an error: it clears on the next successful run of that sync. If that sync is switched off (for example CIPP policies with `CIPP_SYNC_POLICIES` unset), the note stays until it runs again.
+
 Cards only appear for services that have credentials configured. If no integrations are set up, the tab shows a message directing you to the Settings tab.
 
 ### Auto-refresh
@@ -131,7 +141,14 @@ Links ConnectWise companies to their accounts in other connected services (CIPP/
 
 ### How it works
 
-Each row represents a ConnectWise company. Columns appear for each configured integration, showing whether a mapping exists. The system uses fuzzy name matching to suggest likely matches, which you can accept or dismiss.
+Each ConnectWise company is shown as a card, with a field for each configured integration showing its current mapping. The system uses fuzzy name matching to suggest likely matches, which you can accept or dismiss.
+
+### Saving changes
+
+- **Choosing a value in a field** doesn't save it straight away. Changed fields turn blue and a bar at the bottom of the page shows how many changes are unsaved, with **Save** and **Discard**. Unsaved changes are kept while you search or filter, and the browser warns you before you leave the page with changes unsaved.
+- **Accepting a suggestion** (on its own, **Accept All** on a card, or **Accept All Visible**) saves immediately.
+- **Every mapping is checked on the server** before it is saved: the company and the account it is mapped to must exist. If any change in a batch fails, nothing in that batch is saved and the page lists what failed and why.
+- **Ignoring a company** discards any unsaved changes on its card.
 
 ### Toolbar
 

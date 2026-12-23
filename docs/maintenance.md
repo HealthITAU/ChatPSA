@@ -48,7 +48,7 @@ docker compose up -d --build
 
 ### After updating
 
-1. **Check for new settings** — new releases may add optional settings to Admin → Settings. Review the [changelog](/changelog) or `.env.example` for additions.
+1. **Check for new settings** — new releases may add optional settings to Admin → Settings. Review the [changelog](/changelog) or `.env.example` for additions. To hear about new releases, turn on **Check for updates** (see [Update notices](administration.md#update-notices)).
 2. **Review container logs** — confirm the app started cleanly:
    ```bash
    docker compose logs psa-app --tail 20

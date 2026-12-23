@@ -18,6 +18,21 @@ Example questions:
 
 All queries run against a local SQLite copy of your data — never against your production ConnectWise database. Only `SELECT` queries are permitted.
 
+### How queries run
+
+The agent runs SQL through a query tool rather than writing a single query up front. That lets it work in steps: look up a company's ID, then query its tickets; or notice an error, fix the query and try again. Follow-up questions build on the SQL it already ran.
+
+- **Up to six queries per message.** The whole query phase is kept to about a minute, so a heavy question still answers inside the request time limit.
+- **Each query is limited to 30 seconds.** If one times out, the agent is told to narrow it (for example, one company at a time) and try again.
+- **Results are capped at 50 rows.** When a query hits the cap, the answer says the data is partial and the SQL panel shows *first 50 rows (more exist)* with an amber note. Ask a narrower question, or for a count, to get the full picture.
+- **The SQL panel** under each answer shows every query the agent ran, so you can check how it got there.
+
+### Your own company
+
+Set **Your company name** in **Admin → Settings** to your company exactly as it is named in ConnectWise. The agent then treats that company as your own organisation: its tickets are internal work, and it is never counted as a client in rankings or totals. It is also left out of Trends. The name is checked against ConnectWise when you save it, with a warning if no company matches.
+
+If it is left blank, the agent introduces itself without a company name and treats every company the same.
+
 ### Suggested Chips
 
 The chat welcome screen shows two rows of clickable suggestion buttons to help you get started:

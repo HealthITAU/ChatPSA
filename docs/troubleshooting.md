@@ -71,7 +71,7 @@ print('Done')
 
 ### Chat requests time out
 
-Each message makes one or two Claude API calls that can take up to a minute. Ensure your reverse proxy timeout is set to at least **120 seconds**:
+Each message can make several Claude API calls and up to six database queries. ChatPSA keeps the query phase to about a minute and the whole request inside gunicorn's 120-second limit, but your reverse proxy must allow at least **120 seconds** too:
 
 - **Nginx:** `proxy_read_timeout 120s;`
 - **Apache:** `ProxyTimeout 120` and `Timeout 120`
@@ -85,6 +85,10 @@ The AI queries a local SQLite mirror, not ConnectWise directly. If data seems st
 2. Trigger a manual sync: `docker compose exec chatpsa python sync_cw_data.py --db /data/cw_data.db`
 3. Check for sync errors: `docker compose logs psa-sync`
 
+### Answers say the data is partial
+
+The query hit the 50-row result cap. The SQL panel shows *first 50 rows (more exist)*. Ask a narrower question (one company, a shorter date range) or ask for a count or summary instead of a list.
+
 ### "AI summaries are disabled" error
 
 Timeline AI summaries can be toggled in **Admin → Settings → Timeline**. Set "AI ticket summaries" to `true` to re-enable.
@@ -96,10 +100,14 @@ Timeline AI summaries can be toggled in **Admin → Settings → Timeline**. Set
 API credentials are incorrect or have expired. Verify each integration's credentials in **Admin → Settings** or your `.env` file:
 
 - **ConnectWise:** Check that the API member is active and the public/private key pair is valid
-- **CIPP:** Client secrets expire — check the expiry date in Azure
+- **CIPP:** Client secrets expire — check the expiry date in Azure. If Test Connection says CIPP expects a different scope, see [CIPP scope](integrations/cipp.md#test-connection-says-cipp-expects-a-different-scope)
 - **Duo:** Integration keys don't expire, but the application may have been deleted
 - **Huntress:** API credentials may have been regenerated
 - **ThreatLocker:** API key may have been revoked
+
+### Sync Status shows "interrupted"
+
+The last run of that sync never finished, usually because its container was restarted or rebuilt mid-sync. It clears on the next successful run. See [Sync cards](administration.md#sync-cards).
 
 ### Sync fails with 429 (rate limited)
 
