@@ -1521,6 +1521,15 @@ def api_admin_test_connection():
 
 
 
+@main_bp.route("/api/admin/update-status", endpoint="api_admin_update_status")
+@api_login_required
+@feature_required("admin")
+def api_admin_update_status():
+    """Whether a newer ChatPSA release is on GitHub (cached; see update_check)."""
+    from update_check import check_for_update
+    return jsonify(check_for_update(_current_version()))
+
+
 @main_bp.route("/api/admin/secret-expiry", endpoint="api_admin_secret_expiry")
 @api_login_required
 @feature_required("admin")

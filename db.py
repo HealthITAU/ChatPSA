@@ -1386,6 +1386,14 @@ CONFIGURABLE_SETTINGS = {
                                   "description": "Base URL for documentation links in the admin UI. Set to your GitHub repo URL, e.g. https://github.com/yourorg/ChatPSA/blob/main. Leave blank to hide doc links.",
                                   "help_url": "docs/administration.md#documentation-links",
                                   "validate": {"type": "url", "allow_empty": True}},
+    "update_check":              {"env": "UPDATE_CHECK",              "label": "Check for updates",             "default": "true",
+                                  "description": "Show admins a banner when a newer release is published on GitHub. "
+                                                 "Checks about once a day; nothing is downloaded or installed. "
+                                                 "This is the only thing that contacts GitHub.",
+                                  "validate": {"type": "choice", "choices": ["true", "false"]}},
+    "update_repo":               {"env": "UPDATE_REPO",               "label": "Update repository",             "default": "HealthITAU/ChatPSA",
+                                  "description": "GitHub repository (owner/name) whose releases the update check follows. "
+                                                 "Change it if you run your own fork."},
     "helpdesk_board":            {"env": "HELPDESK_BOARD",            "label": "Helpdesk board name",           "default": "Help Desk",
                                   "description": "ConnectWise service board name used for ticket queries and trend analysis."},
     "app_tz_name":               {"env": "APP_TZ_NAME",               "label": "Timezone (IANA name)",          "default": "Australia/Brisbane",

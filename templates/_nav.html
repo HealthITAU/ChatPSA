@@ -385,6 +385,11 @@
         border-bottom: 1px solid rgba(234, 179, 8, 0.3);
         color: #eab308;
     }
+    .nav-expiry-banner.update {
+        background: rgba(59, 130, 246, 0.12);
+        border-bottom: 1px solid rgba(59, 130, 246, 0.3);
+        color: #3b82f6;
+    }
     .nav-expiry-banner.critical,
     .nav-expiry-banner.expired {
         background: rgba(239, 68, 68, 0.12);
@@ -532,6 +537,10 @@
     </svg>
     <span id="navExpiryText"></span>
     <button class="nav-expiry-dismiss" onclick="document.getElementById('navExpiryBanner').classList.remove('visible')" aria-label="Dismiss">&times;</button>
+</div>
+<div class="nav-expiry-banner update" id="navUpdateBanner" role="status">
+    <span id="navUpdateText"></span>
+    <button class="nav-expiry-dismiss" id="navUpdateDismiss" type="button" aria-label="Dismiss">&times;</button>
 </div>
 {% endif %}
 
@@ -902,6 +911,38 @@
             body.innerHTML = html;
         } catch (e) {
             console.error('Failed to load changelog:', e);
+        }
+    })();
+
+    // ── Update available banner (admins only) ────────────────────────────
+    // The server asks GitHub at most about once a day and caches the answer.
+    // Dismissing hides this release until a newer one is published.
+    (async function navCheckForUpdate() {
+        var banner = document.getElementById('navUpdateBanner');
+        if (!banner) return; // not an admin user
+        try {
+            var resp = await fetch('/api/admin/update-status');
+            if (!resp.ok) return;
+            var d = await resp.json();
+            if (!d.available || !d.latest) return;
+            try { if (localStorage.getItem('update-banner-dismissed') === d.latest) return; } catch(e) {}
+            var text = document.getElementById('navUpdateText');
+            text.textContent = '';
+            var strong = document.createElement('strong');
+            strong.textContent = 'ChatPSA ' + d.latest + ' is available';
+            text.appendChild(strong);
+            text.appendChild(document.createTextNode(" (you're running " + d.current + ') · '));
+            var link = document.createElement('a');
+            link.href = d.url; link.target = '_blank'; link.rel = 'noopener';
+            link.textContent = 'Release notes';
+            text.appendChild(link);
+            banner.classList.add('visible');
+            document.getElementById('navUpdateDismiss').addEventListener('click', function() {
+                banner.classList.remove('visible');
+                try { localStorage.setItem('update-banner-dismissed', d.latest); } catch(e) {}
+            });
+        } catch (err) {
+            // Best-effort: no banner if the check fails
         }
     })();
 
