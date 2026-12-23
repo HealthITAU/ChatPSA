@@ -1422,7 +1422,8 @@
             groupOrder.forEach(function(g) {
                 var allSet = true, hasSecrets = false;
                 groups[g].forEach(function(s) {
-                    if (s.type === 'secret') { hasSecrets = true; if (!s.has_value) allSet = false; }
+                    // Optional secrets (e.g. Previous Client Secret) don't count towards "Configured".
+                    if (s.type === 'secret' && !s.optional) { hasSecrets = true; if (!s.has_value) allSet = false; }
                 });
                 groupStatus[g] = { allSet: allSet, hasSecrets: hasSecrets };
                 if (hasSecrets) { integrationGroups.push(g); }

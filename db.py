@@ -1412,7 +1412,7 @@ CONFIGURABLE_SETTINGS = {
                                   "type": "secret", "group": "Authentication"},
     "azure_client_secret_previous": {"env": "",                       "label": "Previous Client Secret",        "default": "",
                                   "description": "Automatically saved when you rotate the primary secret. Copy this value back to Azure Client Secret if you need to roll back.",
-                                  "type": "secret", "group": "Authentication"},
+                                  "type": "secret", "group": "Authentication", "optional": True},
     "azure_tenant_id":           {"env": "AZURE_TENANT_ID",           "label": "Azure Tenant ID",               "default": "",
                                   "description": "Directory (tenant) ID from your Azure app registration. Found on the app's Overview page in Entra admin centre.",
                                   "help_url": "docs/authentication.md#setup",

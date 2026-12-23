@@ -412,6 +412,7 @@ def get_all_settings() -> list[dict]:
             "default": meta.get("default", ""),
             "validate": meta.get("validate"),
             "help_url": help_url,
+            "optional": bool(meta.get("optional")),
         }
         if auto_detected:
             entry["auto_detected"] = True
