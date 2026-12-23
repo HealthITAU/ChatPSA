@@ -1,13 +1,12 @@
 """update_check.py — tell admins when a newer ChatPSA release is on GitHub.
 
-Asks GitHub for the latest release of the configured repository (setting
-update_repo, default HealthITAU/ChatPSA) and compares its tag with the
-running version from changelog.json. The answer is cached per process for
+Asks GitHub for the latest release of HealthITAU/ChatPSA and compares its
+tag with the running version from changelog.json. The answer is cached per process for
 24 hours (1 hour after a failure), so GitHub is asked about once a day per
 worker. Only ever reports; it never downloads or installs anything.
 
-Turned off with the update_check setting, since it is the only part of the
-app that contacts GitHub.
+Off by default (update_check setting), since it is the only part of the app
+that contacts GitHub.
 """
 import logging
 import re
@@ -20,9 +19,9 @@ from settings import get_setting
 
 log = logging.getLogger("chatpsa.update_check")
 
+REPO = "HealthITAU/ChatPSA"
 CHECK_INTERVAL_S = 24 * 3600
 RETRY_AFTER_FAILURE_S = 3600
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 _state = {"key": None, "result": None, "expires": float("-inf")}
 _lock = threading.Lock()
@@ -44,7 +43,7 @@ def is_newer(latest, current):
 
 
 def enabled():
-    return (get_setting("update_check", "true") or "").strip().lower() not in ("false", "0", "no", "off")
+    return (get_setting("update_check", "false") or "").strip().lower() in ("true", "1", "yes", "on")
 
 
 def _fetch_latest(repo):
@@ -65,12 +64,8 @@ def check_for_update(current_version):
     if not enabled():
         return {"enabled": False, "current": current_version, "latest": None,
                 "url": None, "available": False}
-    repo = (get_setting("update_repo", "HealthITAU/ChatPSA") or "").strip()
-    if not _REPO_RE.match(repo):
-        return {"enabled": True, "current": current_version, "latest": None, "url": None,
-                "available": False, "error": f"Update repository {repo!r} is not in owner/name form"}
-
-    key = (repo, current_version)
+    repo = REPO
+    key = current_version
     now = time.monotonic()
     with _lock:
         if _state["key"] == key and now < _state["expires"]:

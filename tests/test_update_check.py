@@ -27,7 +27,7 @@ def github(monkeypatch):
         r.raise_for_status = lambda: None
         return r
     monkeypatch.setattr(uc.requests, "get", fake_get)
-    settings = {"update_check": "true", "update_repo": "HealthITAU/ChatPSA"}
+    settings = {"update_check": "true"}
     monkeypatch.setattr(uc, "get_setting", lambda k, d=None: settings.get(k, d))
     state.settings = settings
     uc.clear_cache()
@@ -78,10 +78,13 @@ def test_turned_off_means_no_request(github):
     assert r["enabled"] is False and github.calls == 0
 
 
-def test_bad_repo_setting_is_refused_without_a_request(github):
-    github.settings["update_repo"] = "HealthITAU/ChatPSA/../../evil"
+def test_off_by_default(github):
+    """Nothing contacts GitHub unless an admin turns the check on."""
+    del github.settings["update_check"]
     r = uc.check_for_update("v1.2")
-    assert r["error"] and github.calls == 0
+    assert r["enabled"] is False and github.calls == 0
+    import db
+    assert db.CONFIGURABLE_SETTINGS["update_check"]["default"] == "false"
 
 
 def test_non_github_release_link_is_not_passed_on(github):
@@ -95,5 +98,5 @@ def test_endpoint_reports_against_the_changelog_version(github):
     app.config["TESTING"] = True
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     current = "v" + json.load(open(os.path.join(root, "changelog.json")))[0]["version"]
-    body = app.test_client().get("/api/admin/update-status").get_json()
+    body = app.test_client().get("/api/admin/update-status").get_json()   # turned on by the fixture
     assert body["current"] == current

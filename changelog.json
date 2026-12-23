@@ -11,7 +11,7 @@
       "<strong>Your company name</strong> — tell ChatPSA which ConnectWise company is your own, so the assistant treats its tickets as internal work and Trends leave it out. The name is checked against ConnectWise when you save it.",
       "<strong>Customer Mappings redesign</strong> — a clean grid that no longer overflows, an unsaved-changes bar with Save and Discard, edits that survive searching and filtering, and server-side checks on every mapping saved.",
       "<strong>Security</strong> — session cookies are HTTPS-only by default (<code>SESSION_COOKIE_SECURE=false</code> for local HTTP), and logging out now needs a POST, so other sites can no longer sign users out.",
-      "<strong>Update notices</strong> — admins see a banner when a newer ChatPSA release is published on GitHub. Turn it off with <em>Check for updates</em> in Settings."
+      "<strong>Update notices (optional)</strong> — turn on <em>Check for updates</em> in Settings and admins see a banner when a newer ChatPSA release is published on GitHub. Off by default."
     ]
   },
   {
