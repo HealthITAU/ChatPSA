@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -12,7 +13,7 @@ from datetime import datetime
 from flask import (Blueprint, jsonify, render_template,
                    request, session, url_for)
 
-from agent import chat, ClaudeAPIError
+from agent import chat, ClaudeAPIError, _extract_text
 from memory_store import upsert_memory, update_memory, delete_memory
 from auth import api_login_required, check_all_features, feature_required, login_required
 from config import (APP_DIR, is_azure_enabled,
@@ -215,9 +216,13 @@ def api_chat():
                         detail=str(e)[:500], user_email=user_email)
         return jsonify({"error": "internal_error", "response": "Something went wrong. Please try again."}), 500
     finally:
-        from db import log_usage
-        response_ms = int((datetime.now() - t_start).total_seconds() * 1000)
-        log_usage(session_id, user_email, user_name, user_message, source, response_ms, errored)
+        # A usage-logging failure must not replace the chat answer with a 500.
+        try:
+            from db import log_usage
+            response_ms = int((datetime.now() - t_start).total_seconds() * 1000)
+            log_usage(session_id, user_email, user_name, user_message, source, response_ms, errored)
+        except Exception:
+            log.warning("log_usage failed (the response was still returned)", exc_info=True)
 
 
 @main_bp.route("/api/memory/approve", methods=["POST"], endpoint="api_memory_approve")
@@ -1011,7 +1016,9 @@ def api_analytics_themes():
         client = _anthropic.Anthropic(api_key=api_key)
         response = client.messages.create(
             model=get_setting("claude_model", "claude-sonnet-4-6"),
-            max_tokens=1024,
+            # Claude 5+ models think first and the thinking counts against this
+            # cap; 1024 could be used up before any JSON was written.
+            max_tokens=4096,
             system=(
                 "You are an analytics assistant for an MSP's internal chat tool. "
                 "Given a list of user queries with their frequency counts, group them "
@@ -1027,7 +1034,13 @@ def api_analytics_themes():
             ),
             messages=[{"role": "user", "content": f"Here are the user queries to categorise:\n\n{query_list}"}],
         )
-        raw = response.content[0].text.strip()
+        # Join the text blocks: with Claude 5+ the first block is thinking,
+        # which has no .text, so content[0].text raised AttributeError.
+        raw = _extract_text(response.content).strip()
+        if not raw:
+            log.warning("Theme generation returned no text (stop_reason=%s)",
+                        getattr(response, "stop_reason", "?"))
+            return jsonify({"ok": False, "error": "The AI returned no themes. Try again."}), 500
 
         # Parse JSON from response (handle markdown fences)
         import re as _re
@@ -1374,6 +1387,11 @@ def api_admin_settings_update():
         display_val = "\u2022" * 8 if CONFIGURABLE_SETTINGS[key].get("type") == "secret" else str(value)[:100]
         log_admin_event("settings", "info", f"Setting updated: {key}",
                         detail=display_val, user_email=updated_by)
+        if key == "company_name":
+            # Saved either way; the warning (or "" to clear an old one) is
+            # shown under the field.
+            from db import check_company_name
+            return jsonify({"ok": True, "warning": check_company_name(value)})
         return jsonify({"ok": True})
     return jsonify({"ok": False, "error": "Failed to save setting."}), 500
 
@@ -1395,39 +1413,43 @@ def api_admin_test_connection():
 
     try:
         if service == "cipp":
-            api_url = get_setting("cipp_api_url")
-            client_id = get_setting("cipp_client_id")
-            client_secret = get_setting("cipp_client_secret")
-            tenant_id = get_setting("cipp_tenant_id")
-            token_url = get_setting("cipp_token_url")
-
-            if not all([api_url, client_id, client_secret]):
-                return jsonify({"ok": False, "message": "Missing required CIPP credentials."})
-
-            if not token_url:
-                if not tenant_id:
-                    return jsonify({"ok": False, "message": "Either Token URL or Tenant ID is required."})
-                token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
-
-            scope = f"{client_id}/.default"
-
+            # Same settings resolution as the sync, so the two cannot disagree.
             import requests as req
-            # Step 1: Get OAuth token
-            token_resp = req.post(token_url, data={
-                "client_id": client_id, "client_secret": client_secret,
-                "scope": scope, "grant_type": "client_credentials",
+            from sync_cipp_data import resolve_config, auth_hint
+            cfg, missing = resolve_config()
+            if missing:
+                return jsonify({"ok": False, "message": "Missing CIPP settings: " + ", ".join(missing)})
+
+            # Step 1: Get OAuth token (not the sync's cached get_token: a
+            # cached token would outlive a settings change in this process)
+            token_resp = req.post(cfg["token_url"], data={
+                "client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
+                "scope": cfg["scope"], "grant_type": "client_credentials",
             }, timeout=15)
-            token_resp.raise_for_status()
+            if token_resp.status_code != 200:
+                try:
+                    err = token_resp.json()
+                    detail = (err.get("error_description") or err.get("error") or "").split("\r\n")[0]
+                except ValueError:
+                    detail = token_resp.text[:200]
+                return jsonify({"ok": False, "message":
+                                f"Could not get a token (HTTP {token_resp.status_code}) for scope "
+                                f"{cfg['scope']}: {detail[:250]}"})
             token = token_resp.json().get("access_token")
             if not token:
                 return jsonify({"ok": False, "message": "OAuth token request succeeded but no access_token returned."})
 
             # Step 2: Call ListTenants
             tenants_resp = req.get(
-                f"{api_url.rstrip('/')}/ListTenants",
+                f"{cfg['api_url']}/ListTenants",
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-                timeout=30,
+                timeout=60,
             )
+            if tenants_resp.status_code == 401:
+                hint = auth_hint(tenants_resp, cfg)
+                return jsonify({"ok": False, "message": "CIPP rejected the token (401). " + (
+                    hint or "The token's app matches; check the API client is enabled in CIPP "
+                            "and its Azure configuration has been saved.")})
             tenants_resp.raise_for_status()
             tenants = tenants_resp.json()
             count = len(tenants) if isinstance(tenants, list) else 0
@@ -1497,6 +1519,15 @@ def api_admin_test_connection():
                         detail=err_msg)
         return jsonify({"ok": False, "message": f"Connection failed: {err_msg}"})
 
+
+
+@main_bp.route("/api/admin/update-status", endpoint="api_admin_update_status")
+@api_login_required
+@feature_required("admin")
+def api_admin_update_status():
+    """Whether a newer ChatPSA release is on GitHub (cached; see update_check)."""
+    from update_check import check_for_update
+    return jsonify(check_for_update(_current_version()))
 
 
 @main_bp.route("/api/admin/secret-expiry", endpoint="api_admin_secret_expiry")
@@ -2002,6 +2033,42 @@ def _mapping_write_with_retry(rows, max_attempts=4):
                 pass
 
 
+def _validate_mapping(ro, company_id, service, target_id):
+    """Check one mapping against synced data. Returns an error message or None.
+
+    Shared by the single and bulk save endpoints: the bulk endpoint used to
+    skip validation on the grounds that only suggestions used it, but the
+    mappings page now saves manual edits (including free-text IDs) through it.
+    """
+    if not ro.execute("SELECT 1 FROM companies WHERE id = ?", (company_id,)).fetchone():
+        return f"Company {company_id} not found"
+    if not target_id:
+        return None                      # clearing a mapping is always allowed
+    if service == "cipp":
+        if not ro.execute("SELECT 1 FROM cipp_tenants WHERE default_domain = ? OR tenant_id = ?",
+                          (target_id, target_id)).fetchone():
+            return "CIPP tenant not found"
+    elif service == "duo":
+        # duo_accounts lists every account, including ones with no users yet;
+        # checking duo_users alone rejected those. Fall back to duo_users on
+        # databases synced before duo_accounts existed.
+        try:
+            found = ro.execute("SELECT 1 FROM duo_accounts WHERE account_id = ? "
+                               "UNION ALL SELECT 1 FROM duo_users WHERE duo_account_id = ? LIMIT 1",
+                               (target_id, target_id)).fetchone()
+        except sqlite3.OperationalError:
+            found = ro.execute("SELECT 1 FROM duo_users WHERE duo_account_id = ? LIMIT 1",
+                               (target_id,)).fetchone()
+        if not found:
+            return "Duo account not found"
+    elif service == "threatlocker":
+        if re.match(r'^[0-9a-fA-F-]{20,}$', target_id):
+            if not ro.execute("SELECT 1 FROM threatlocker_organizations WHERE id = ? LIMIT 1",
+                              (target_id,)).fetchone():
+                return "ThreatLocker organization not found"
+    return None
+
+
 @main_bp.route("/api/admin/mappings", methods=["POST"],
                endpoint="api_admin_mappings_update")
 @api_login_required
@@ -2037,37 +2104,11 @@ def api_admin_mappings_update():
     if not ro:
         return jsonify({"ok": False, "error": "Database unavailable"}), 500
     try:
-        row = ro.execute(
-            "SELECT id FROM companies WHERE id = ?", (company_id,)
-        ).fetchone()
-        if not row:
-            return jsonify({"ok": False, "error": f"Company {company_id} not found"}), 400
-
-        if target_id and service == "cipp":
-            valid = ro.execute(
-                "SELECT 1 FROM cipp_tenants WHERE default_domain = ? OR tenant_id = ?",
-                (target_id, target_id),
-            ).fetchone()
-            if not valid:
-                return jsonify({"ok": False, "error": "CIPP tenant not found"}), 400
-        elif target_id and service == "duo":
-            valid = ro.execute(
-                "SELECT 1 FROM duo_users WHERE duo_account_id = ? LIMIT 1",
-                (target_id,),
-            ).fetchone()
-            if not valid:
-                return jsonify({"ok": False, "error": "Duo account not found"}), 400
-        elif target_id and service == "threatlocker":
-            import re
-            if re.match(r'^[0-9a-fA-F-]{20,}$', target_id):
-                valid = ro.execute(
-                    "SELECT 1 FROM threatlocker_organizations WHERE id = ? LIMIT 1",
-                    (target_id,),
-                ).fetchone()
-                if not valid:
-                    return jsonify({"ok": False, "error": "ThreatLocker organization not found"}), 400
+        err = _validate_mapping(ro, company_id, service, target_id)
     finally:
         ro.close()
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
 
     # ── Write with retry (sync containers may hold the WAL lock briefly) ──
     ok, err = _mapping_write_with_retry([
@@ -2086,7 +2127,8 @@ def api_admin_mappings_bulk():
     """Save multiple mappings in a single transaction.
 
     Body: {mappings: [{company_id, service, target_id}, ...]}
-    Skips validation per-item (suggestions already came from our own data).
+    Every item is validated (_validate_mapping); if any fail, nothing is saved
+    and the response lists the failures under "errors".
     """
     data = request.get_json(silent=True) or {}
     items = data.get("mappings")
@@ -2112,6 +2154,23 @@ def api_admin_mappings_bulk():
 
     if not cleaned:
         return jsonify({"ok": False, "error": "No valid mappings in request"}), 400
+
+    # Validate every item; save nothing if any fail, so the page can keep the
+    # edits and say which ones were rejected.
+    ro = get_db_readonly()
+    if not ro:
+        return jsonify({"ok": False, "error": "Database unavailable"}), 500
+    try:
+        errors = []
+        for cid, svc, tid in cleaned:
+            err = _validate_mapping(ro, cid, svc, tid)
+            if err:
+                errors.append({"company_id": cid, "service": svc, "error": err})
+    finally:
+        ro.close()
+    if errors:
+        return jsonify({"ok": False, "errors": errors,
+                        "error": f"{len(errors)} mapping(s) not saved; nothing was changed"}), 400
 
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = [(cid, SERVICE_COLUMNS[svc], tid, now) for cid, svc, tid in cleaned]

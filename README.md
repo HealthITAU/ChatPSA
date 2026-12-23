@@ -56,7 +56,8 @@ Pulls data from up to six sources into a single local database:
 
 ### Administration
 
-- **Live settings** — change app name, timezone, AI model, and integration credentials from the web UI without redeploying
+- **Live settings** — change app name, your company name, timezone, AI model, and integration credentials from the web UI without redeploying
+- **Optional update notices** — admins can be told when a new ChatPSA release is published (off by default)
 - **Feature-based access control** — grant admin, timeline, and analytics access per user
 - **Sync status dashboard** — monitor each data source's last sync time and row counts
 - **Customer mapping** — link companies across ConnectWise, M365, Duo, Huntress, and ThreatLocker with fuzzy matching
@@ -68,7 +69,7 @@ Pulls data from up to six sources into a single local database:
 - Only `SELECT` queries are permitted — the AI agent cannot modify any data
 - CSRF protection on all API endpoints
 - Optional SSO via Microsoft Entra ID (Azure AD)
-- HSTS, CSP, and secure cookie headers when running behind HTTPS
+- HSTS and CSP headers when running behind HTTPS; session cookies are HTTPS-only by default (`SESSION_COOKIE_SECURE=false` for local development over plain HTTP)
 
 For a deeper look at each feature — how it works, limits, and configuration — see the [Features Guide](docs/features.md). For admin panel documentation, see the [Administration Guide](docs/administration.md).
 
@@ -127,7 +128,7 @@ Set `ENV_OVERRIDE=true` to force all settings to read from env vars instead of t
 | `APP_PORT` | `5001` | Host port Docker maps to the container |
 | `APP_TZ_NAME` | `Australia/Brisbane` | IANA timezone name (handles DST automatically) |
 | `HELPDESK_BOARD` | `Help Desk` | Primary ConnectWise board name |
-| `CLAUDE_MODEL` | `claude-sonnet-4-6` | Anthropic model (`claude-sonnet-4-6` or `claude-haiku-4-5`) |
+| `CLAUDE_MODEL` | `claude-sonnet-4-6` | Anthropic model: `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-haiku-5-5` or `claude-haiku-4-5` |
 | `CLAUDE_MAX_TOKENS` | `4096` | Max tokens per AI response (100–32000) |
 | `TRENDS_EXCLUDE_COMPANIES` | | Companies to exclude from anomaly detection |
 | `FLASK_SECRET_KEY` | Auto-generated | Session cookie secret (auto-persisted if unset) |
@@ -227,7 +228,7 @@ Once your data is synced, try asking:
 
 ## Contributing
 
-Contributions are welcome — bug fixes, new integrations, UI improvements. Feel free to open an issue or submit a pull request.
+Contributions are welcome — bug fixes, new integrations, UI improvements. Feel free to open an issue or submit a pull request. [AGENTS.md](AGENTS.md) covers the project layout, the rules that matter and how to run the tests; it is written for AI coding agents but is a quick start for anyone.
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/my-feature`)

@@ -58,7 +58,7 @@ docker compose down && docker compose up -d
 | Variable | Description |
 |----------|-------------|
 | `CIPP_TOKEN_URL` | Full OAuth2 token endpoint URL. Overrides the URL derived from `CIPP_TENANT_ID`. Use if your token endpoint is non-standard. |
-| `CIPP_SCOPE` | OAuth2 scope. Defaults to `{CIPP_CLIENT_ID}/.default` — you rarely need to set this. |
+| `CIPP_SCOPE` | OAuth2 scope. Defaults to `{CIPP_CLIENT_ID}/.default`. Newer CIPP setups put the API behind a separate app, and then need that app's ID here, e.g. `d3ebe90d-…/.default` (the bare ID, not `api://…`). Also settable as **CIPP Scope** on the CIPP card in Admin → Settings. See [Test Connection says CIPP expects a different scope](#test-connection-says-cipp-expects-a-different-scope). |
 | `CIPP_SYNC_POLICIES` | Set to `true` to also sync M365 security and compliance policies (conditional access, Intune, transport rules, etc.). Disabled by default as it significantly increases sync time. |
 
 ## 3. Verify
@@ -78,6 +78,12 @@ docker compose logs -f psa-cipp-sync
 ```
 
 You should see it authenticating and pulling tenant data, licences, and alerts.
+
+### Test Connection says CIPP expects a different scope
+
+If Test Connection fails with a 401 and says CIPP expects a different scope, your CIPP instance checks tokens against a separate API app rather than the client you created. Copy the scope it shows into **CIPP Scope** on the CIPP card (or `CIPP_SCOPE` in `.env`) and test again. Use the bare app ID followed by `/.default`; the `api://` form is rejected by Microsoft with `AADSTS500011`.
+
+A 401 with no scope hint usually means the client secret is wrong or expired.
 
 ## Sync Schedule
 

@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.2",
+    "date": "December 2026",
+    "changes": [
+      "<strong>Smarter querying</strong> — the agent now runs queries through a tool, so it can look up a company and then query it, recover from errors, and build follow-ups on the SQL it already ran. Results that hit the row limit are flagged in the answer and the SQL panel, and heavy questions stay inside the request time limit.",
+      "<strong>New Claude models</strong> — Sonnet 5.5, Sonnet 5 and Haiku 5.5 are available in Settings, with a warning when <em>Max response tokens</em> is too low for them. Analytics query themes now work with these models.",
+      "<strong>Reliable settings saves</strong> — settings live in their own database (<code>app_settings.db</code>), so saving no longer fails while a sync is running. Existing settings are moved across automatically on first start.",
+      "<strong>Sync reliability</strong> — syncs no longer hold the database locked while waiting on ConnectWise, Duo, Huntress or CIPP, the app starts cleanly while a sync is busy, a single failed ticket no longer stops the notes sync, and interrupted syncs are shown as such on Sync Status.",
+      "<strong>CIPP connection fixes</strong> — a new <em>CIPP Scope</em> setting for CIPP integrations that use a separate API app, and Test Connection now says which scope CIPP expects when it rejects a token.",
+      "<strong>Your company name</strong> — tell ChatPSA which ConnectWise company is your own, so the assistant treats its tickets as internal work and Trends leave it out. The name is checked against ConnectWise when you save it.",
+      "<strong>Customer Mappings redesign</strong> — a clean grid that no longer overflows, an unsaved-changes bar with Save and Discard, edits that survive searching and filtering, and server-side checks on every mapping saved.",
+      "<strong>Security</strong> — session cookies are HTTPS-only by default (<code>SESSION_COOKIE_SECURE=false</code> for local HTTP), and logging out now needs a POST, so other sites can no longer sign users out.",
+      "<strong>Update notices (optional)</strong> — turn on <em>Check for updates</em> in Settings and admins see a banner when a newer ChatPSA release is published on GitHub. Off by default."
+    ]
+  },
+  {
     "version": "1.1",
     "date": "June 2026",
     "changes": [

@@ -214,6 +214,11 @@
         .sql-content.visible { display: block; }
         .sql-query-block { margin-bottom: 2px; }
         .sql-query-block:last-child { margin-bottom: 0; }
+        .sql-partial-note {
+            margin-top: 6px;
+            font-size: 12px;
+            color: var(--warning);
+        }
 
         /* ── Feedback buttons ───────────────────────────────────────────────── */
         .feedback-row {
@@ -1187,6 +1192,11 @@
 
             /* ── Multi-query dropdown (preferred) or single-SQL fallback ──── */
             const qList = Array.isArray(queries) ? queries.filter(q => q.sql) : [];
+            function sqlRowsLabel(q) {
+                if (q.error) return ' — error';
+                if (q.truncated) return ' — first ' + (q.row_count || 0) + ' rows (more exist)';
+                return ' — ' + (q.row_count || 0) + ' rows';
+            }
             /* Determine the "primary" SQL for feedback — the last successful query */
             const primarySql = qList.length ? qList[qList.length - 1].sql
                              : (sql || null);
@@ -1202,7 +1212,7 @@
                     toggle.className = 'sql-toggle';
                     toggle.setAttribute('aria-expanded', 'false');
                     const label = 'Query ' + (idx + 1) + ' of ' + qList.length;
-                    const rows  = q.error ? ' — error' : ' — ' + (q.row_count || 0) + ' rows';
+                    const rows  = sqlRowsLabel(q);
                     toggle.textContent = '▶ ' + label + rows;
                     toggle.addEventListener('click', function () {
                         const sqlContent = this.nextElementSibling;
@@ -1226,7 +1236,7 @@
                 const toggle = document.createElement('button');
                 toggle.className = 'sql-toggle';
                 toggle.setAttribute('aria-expanded', 'false');
-                const rows = q.error ? ' — error' : ' — ' + (q.row_count || 0) + ' rows';
+                const rows = sqlRowsLabel(q);
                 toggle.textContent = '▶ Show SQL query' + rows;
                 toggle.addEventListener('click', function () {
                     const sqlContent = this.nextElementSibling;
@@ -1260,6 +1270,17 @@
                 detail.appendChild(toggle);
                 detail.appendChild(pre);
                 div.appendChild(detail);
+            }
+
+            /* Visible without expanding anything: the answer may rest on a
+               capped result, whatever the reply text says. */
+            if (qList.some(q => q.truncated && !q.error)) {
+                const note = document.createElement('div');
+                note.className = 'sql-partial-note';
+                note.setAttribute('role', 'note');
+                note.textContent = '⚠ Partial data: a query returned more rows than the '
+                    + 'limit, so this answer may not cover everything.';
+                div.appendChild(note);
             }
 
             /* ── Verified query indicator ───────────────────────────────── */

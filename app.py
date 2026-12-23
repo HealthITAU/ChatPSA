@@ -12,11 +12,13 @@ All business logic lives in:
   routes.py   — web and API routes (Blueprint)
 """
 import argparse
+import logging
 import os
+import sqlite3
 from flask import Flask, jsonify, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from config import APP_DIR, DB_PATH, AZURE_ENABLED, MEMORIES_DB_PATH, is_azure_enabled
+from config import APP_DIR, DB_PATH, MEMORIES_DB_PATH, is_azure_enabled
 from db import get_or_create_secret_key, seed_initial_examples, init_timeline_tables, seed_known_users, seed_app_settings, validate_azure_credentials_on_startup
 from memory_routes import memory_bp
 from memory_store import init_memories
@@ -33,7 +35,11 @@ app.config["MEMORIES_DB_PATH"] = MEMORIES_DB_PATH
 # ── Session cookie hardening ─────────────────────────────────────────────
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = AZURE_ENABLED  # True when behind HTTPS/Azure
+# Secure (HTTPS-only) session cookie unless explicitly turned off for local
+# HTTP development (#5). It used to follow AZURE_ENABLED, which only reads
+# .env, so Azure credentials entered in Admin → Settings left it insecure.
+app.config["SESSION_COOKIE_SECURE"] = (
+    os.environ.get("SESSION_COOKIE_SECURE", "true").strip().lower() not in ("false", "0", "no"))
 
 # ── CSRF protection for API routes ──────────────────────────────────────
 # All POST/PUT/DELETE requests to /api/* must include a custom header.
@@ -95,7 +101,16 @@ app.register_blueprint(main_bp)
 seed_initial_examples()
 
 # Create timeline + feature_access tables if they don't exist.
-init_timeline_tables()
+# Bounded wait: gunicorn kills a worker that takes over 120s to boot, and a sync
+# can hold the cw_data.db write lock for a while. On an existing install these
+# tables already exist, so log and carry on rather than crash-loop the
+# container (which is what happened while the Duo sync held the lock).
+try:
+    init_timeline_tables(attempts=2, lock_timeout=20)
+except sqlite3.OperationalError as e:
+    logging.getLogger("chatpsa.app").error(
+        "Startup table check skipped — cw_data.db was locked (%s). Existing installs "
+        "are unaffected; on a brand-new install, restart the app once syncs are idle.", e)
 
 # Pre-populate the permissions user list from CW members and usage history
 # so admins see the full team without waiting for each person to sign in.

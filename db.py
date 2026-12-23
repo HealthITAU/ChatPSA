@@ -5,7 +5,9 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
+from functools import wraps
 from datetime import datetime
 
 from config import (DB_PATH, HELPDESK_BOARD, MAX_ROWS,
@@ -609,13 +611,14 @@ def save_query_themes(themes):
         conn.close()
 
 
-def init_timeline_tables(conn=None):
+def init_timeline_tables(conn=None, attempts=5, lock_timeout=30):
     """Create timeline_events, timeline_meta, and feature_access tables.
 
     Called at app startup and by parse_timeline.py before its first run.
     Safe to call repeatedly — all statements use IF NOT EXISTS.
     Retries on database-locked errors since sync containers may hold the
-    WAL lock during startup.
+    WAL lock during startup. Worst-case wait is about
+    attempts × (lock_timeout + 2) seconds.
     """
     import time as _time
     close_after = False
@@ -623,21 +626,23 @@ def init_timeline_tables(conn=None):
         import os
         if not os.path.exists(DB_PATH):
             return
-        conn = sqlite3.connect(DB_PATH, timeout=30)
+        conn = sqlite3.connect(DB_PATH, timeout=lock_timeout)
         close_after = True
 
-    for _attempt in range(5):
-        try:
-            _init_timeline_tables_inner(conn)
-            break
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e) and _attempt < 4:
-                _time.sleep(2)
-                continue
-            raise
-
-    if close_after:
-        conn.close()
+    try:
+        for _attempt in range(attempts):
+            try:
+                _init_timeline_tables_inner(conn)
+                break
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e) and _attempt < attempts - 1:
+                    conn.rollback()
+                    _time.sleep(2)
+                    continue
+                raise
+    finally:
+        if close_after:
+            conn.close()
 
 
 def _init_timeline_tables_inner(conn):
@@ -722,14 +727,8 @@ def _init_timeline_tables_inner(conn):
         )
     """)
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS app_settings (
-            key         TEXT PRIMARY KEY,
-            value       TEXT NOT NULL,
-            updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_by  TEXT
-        )
-    """)
+    # app_settings moved to its own file (settings.py, SETTINGS_DB_PATH).
+    # Existing cw_data.db files keep the legacy table, read once to migrate.
 
     # customer_map — cross-service company associations, managed via the
     # Admin → Mappings UI.
@@ -1030,6 +1029,46 @@ def get_db():
     return conn
 
 
+def check_company_name(name):
+    """Check a company name against the synced ConnectWise companies.
+
+    Returns "" when it matches a company exactly, or when there is nothing to
+    check against yet (no companies synced). Otherwise returns a warning that
+    names the closest matches. Used when saving Your company name: Trends
+    exclude it with an exact, case-sensitive match, so a near-miss such as
+    "Healthit" for "HealthIT" would silently exclude nothing.
+    """
+    name = (name or "").strip()
+    if not name:
+        return ""
+    conn = get_db_readonly()
+    if conn is None:
+        return ""
+    try:
+        try:
+            if conn.execute("SELECT 1 FROM companies WHERE name = ? LIMIT 1", (name,)).fetchone():
+                return ""
+            if not conn.execute("SELECT 1 FROM companies LIMIT 1").fetchone():
+                return ""
+        except sqlite3.OperationalError:
+            return ""   # companies table not created yet (fresh install)
+        # Same name ignoring case, spaces, dots and hyphens, then a looser
+        # match on the first word.
+        squashed = "lower(replace(replace(replace(name, ' ', ''), '.', ''), '-', ''))"
+        key = "".join(ch for ch in name.lower() if ch not in " .-")
+        rows = conn.execute(f"SELECT name FROM companies WHERE {squashed} = ? ORDER BY name LIMIT 3",
+                            (key,)).fetchall()
+        if not rows:
+            rows = conn.execute("SELECT name FROM companies WHERE name LIKE ? ORDER BY name LIMIT 3",
+                                (f"%{name.split()[0]}%",)).fetchall()
+        msg = f'No ConnectWise company is named exactly "{name}".'
+        if rows:
+            msg += " Did you mean " + " or ".join(f'"{r[0]}"' for r in rows) + "?"
+        return msg + " Trends only leave out an exact match."
+    finally:
+        conn.close()
+
+
 def get_db_readonly():
     """Get a strictly read-only connection to the CW data DB.
 
@@ -1050,6 +1089,43 @@ def get_db_readonly():
     return conn
 
 
+def _ttl_cached(seconds):
+    """Memoise a no-argument function's result for `seconds`, per process.
+
+    Only non-empty results are kept, so "no database yet" is retried at once.
+    The work runs outside the lock: two requests may both refresh at expiry,
+    which is harmless, while neither blocks the other on a slow refresh.
+    """
+    def decorate(fn):
+        state = {"value": None, "at": float("-inf")}
+        lock = threading.Lock()
+
+        @wraps(fn)
+        def cached():
+            with lock:
+                if state["value"] and time.monotonic() - state["at"] < seconds:
+                    return state["value"]
+            value = fn()
+            if value and not value.startswith("No database found"):
+                with lock:
+                    state["value"], state["at"] = value, time.monotonic()
+            return value
+
+        def cache_clear():
+            with lock:
+                state["value"], state["at"] = None, float("-inf")
+        cached.cache_clear = cache_clear
+        return cached
+    return decorate
+
+
+# The schema text counts every table's rows (a full scan of each table on the
+# 3+ GB cw_data.db) and was rebuilt on every chat turn. Five minutes matches
+# the prompt-cache window; row counts and the last-sync line are informational.
+_SCHEMA_TTL_S = 300
+
+
+@_ttl_cached(_SCHEMA_TTL_S)
 def get_schema_description():
     """Get a human-readable description of the database schema."""
     conn = get_db()
@@ -1081,6 +1157,7 @@ def get_schema_description():
     return "\n\n".join(schema_parts) + f"\n\n{sync_info}"
 
 
+@_ttl_cached(_SCHEMA_TTL_S)
 def get_sample_data():
     """Get a small sample of data to help Claude understand the data shape."""
     conn = get_db()
@@ -1300,11 +1377,20 @@ def validate_setting(key, value):
 CONFIGURABLE_SETTINGS = {
     # ── Application ──────────────────────────────────────────────────────────
     "app_name":                  {"env": "APP_NAME",                  "label": "Application name",              "default": "ChatPSA",
-                                  "description": "Display name shown in the nav bar, browser tab, and AI system prompt."},
+                                  "description": "Display name shown in the nav bar and browser tab."},
+    "company_name":              {"env": "COMPANY_NAME",              "label": "Your company name",             "default": "",
+                                  "description": "Your own company exactly as it is named in ConnectWise (e.g. HealthIT). "
+                                                 "The agent treats it as your organisation: its tickets are internal work and it is "
+                                                 "never counted as a client. Also excluded from trend and anomaly analysis."},
     "docs_base_url":             {"env": "DOCS_BASE_URL",             "label": "Documentation URL",             "default": "",
                                   "description": "Base URL for documentation links in the admin UI. Set to your GitHub repo URL, e.g. https://github.com/yourorg/ChatPSA/blob/main. Leave blank to hide doc links.",
                                   "help_url": "docs/administration.md#documentation-links",
                                   "validate": {"type": "url", "allow_empty": True}},
+    "update_check":              {"env": "UPDATE_CHECK",              "label": "Check for updates",             "default": "false",
+                                  "description": "Set to true to show admins a banner when a newer ChatPSA release is published "
+                                                 "on GitHub (HealthITAU/ChatPSA). Checks about once a day; nothing is downloaded "
+                                                 "or installed. Off by default: it is the only thing that contacts GitHub.",
+                                  "validate": {"type": "choice", "choices": ["true", "false"]}},
     "helpdesk_board":            {"env": "HELPDESK_BOARD",            "label": "Helpdesk board name",           "default": "Help Desk",
                                   "description": "ConnectWise service board name used for ticket queries and trend analysis."},
     "app_tz_name":               {"env": "APP_TZ_NAME",               "label": "Timezone (IANA name)",          "default": "Australia/Brisbane",
@@ -1326,15 +1412,17 @@ CONFIGURABLE_SETTINGS = {
                                   "type": "secret", "group": "Authentication"},
     "azure_client_secret_previous": {"env": "",                       "label": "Previous Client Secret",        "default": "",
                                   "description": "Automatically saved when you rotate the primary secret. Copy this value back to Azure Client Secret if you need to roll back.",
-                                  "type": "secret", "group": "Authentication"},
+                                  "type": "secret", "group": "Authentication", "optional": True},
     "azure_tenant_id":           {"env": "AZURE_TENANT_ID",           "label": "Azure Tenant ID",               "default": "",
                                   "description": "Directory (tenant) ID from your Azure app registration. Found on the app's Overview page in Entra admin centre.",
                                   "help_url": "docs/authentication.md#setup",
                                   "group": "Authentication"},
     # ── AI Model ─────────────────────────────────────────────────────────────
     "claude_model":              {"env": "CLAUDE_MODEL",              "label": "Claude model",                  "default": "claude-sonnet-4-6",
-                                  "description": "Anthropic model ID for the chat agent. Options: claude-sonnet-4-6, claude-haiku-4-5.",
-                                  "validate": {"type": "choice", "choices": ["claude-sonnet-4-6", "claude-haiku-4-5"]}},
+                                  "description": "Anthropic model ID for the chat agent. Options: claude-sonnet-5-5, claude-sonnet-5, claude-sonnet-4-6, claude-haiku-5-5, claude-haiku-4-5. "
+                                                 "Haiku is faster and cheaper; test it on your usual questions before switching.",
+                                  "validate": {"type": "choice", "choices": ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+                                                                             "claude-haiku-5-5", "claude-haiku-4-5"]}},
     "claude_max_tokens":         {"env": "CLAUDE_MAX_TOKENS",         "label": "Max response tokens",           "default": "4096",
                                   "description": "Maximum tokens in each Claude response. Higher values allow longer answers but increase cost.",
                                   "validate": {"type": "integer", "min": 100, "max": 32000}},
@@ -1358,6 +1446,11 @@ CONFIGURABLE_SETTINGS = {
                                   "description": "Full OAuth2 token endpoint URL. If blank, derived from CIPP Tenant ID.",
                                   "group": "CIPP / Microsoft 365",
                                   "validate": {"type": "url", "allow_empty": True}},
+    "cipp_scope":                {"env": "CIPP_SCOPE",                "label": "CIPP Scope",                    "default": "",
+                                  "description": "OAuth scope for the CIPP API. Leave blank to use \"<CIPP Client ID>/.default\". "
+                                                 "Newer CIPP setups use a separate API app: if Test Connection says CIPP "
+                                                 "expects a different scope, paste the one it shows here.",
+                                  "group": "CIPP / Microsoft 365"},
     # ── Duo Security ─────────────────────────────────────────────────────────
     "duo_ikey":                  {"env": "DUO_IKEY",                  "label": "Duo Integration Key",           "default": "",
                                   "description": "Duo Admin API integration key. Create an Admin API application in the Duo Admin Panel.",
@@ -1410,14 +1503,15 @@ def seed_app_settings():
     empty string to the DB, effectively nulling that setting.  This allows
     admins to push a full config reset via .env + ENV_OVERRIDE.
 
-    Called once at app startup.
+    Called once at app startup. Opening the settings DB here also performs
+    the one-time migration from cw_data.db (settings.connect_settings_db).
     """
-    if not os.path.exists(DB_PATH):
-        return
+    from settings import connect_settings_db, invalidate_cache
     env_override = os.environ.get("ENV_OVERRIDE", "").lower() in ("true", "1", "yes")
     try:
-        with sqlite3.connect(DB_PATH, timeout=10) as conn:
-            conn.execute("PRAGMA busy_timeout=5000")
+        conn = connect_settings_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             for key, meta in CONFIGURABLE_SETTINGS.items():
                 env_var = meta.get("env", "")
                 if not env_var:
@@ -1446,13 +1540,27 @@ def seed_app_settings():
                         "VALUES (?, ?, ?)",
                         (key, value, "system (seeded from env)"),
                     )
-            conn.commit()
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+        invalidate_cache()
         if env_override:
             log.info("seed_app_settings: ENV_OVERRIDE active — wrote env values to DB")
         else:
             log.info("seed_app_settings: seeded defaults for any missing keys")
     except Exception as e:
-        log.warning("seed_app_settings error: %s", e)
+        if env_override:
+            # Emergency recovery relies on this write: once ENV_OVERRIDE is
+            # removed, values not written here are gone (e.g. a new Azure
+            # secret), so make the failure impossible to miss.
+            log.error("seed_app_settings FAILED with ENV_OVERRIDE active — env values "
+                      "were NOT saved and will be lost when ENV_OVERRIDE is removed: %s", e)
+        else:
+            log.warning("seed_app_settings error: %s", e)
 
 
 def validate_azure_credentials_on_startup():

@@ -19,6 +19,17 @@ def _tz_offset_str():
     return get_tz_offset_sql().strip("'")
 
 
+def excluded_companies() -> list[str]:
+    """Companies left out of trends and anomalies: the configured list plus
+    your own company (Your company name), without duplicates."""
+    from settings import get_company_name
+    names = get_setting_list("trends_exclude_companies")
+    own = get_company_name()
+    if own and own.lower() not in {n.lower() for n in names}:
+        names.append(own)
+    return names
+
+
 def _ratio_phrase(ratio):
     """Convert a numeric ticket-spike ratio to plain English."""
     if ratio >= 10:
@@ -44,7 +55,7 @@ def _run_insight_queries():
     insights = []
 
     helpdesk_board = get_setting("helpdesk_board", "Help Desk")
-    excl_names = get_setting_list("trends_exclude_companies")
+    excl_names = excluded_companies()
     high_priorities = get_setting_list("trends_high_priorities")
     excl_params: tuple = tuple(excl_names)
 

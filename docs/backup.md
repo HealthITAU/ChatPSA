@@ -1,6 +1,17 @@
 # Backup and Restore
 
-ChatPSA stores all data — synced records, conversation history, agent memories, user permissions, and application settings — in SQLite databases on the `cw-data` Docker volume, mounted at `/data` in all containers.
+ChatPSA stores all data in SQLite databases on the `cw-data` Docker volume, mounted at `/data` in all containers:
+
+| File | Contents |
+|------|----------|
+| `cw_data.db` | Synced records (ConnectWise, CIPP, Duo, Huntress, ThreatLocker), permissions, pins, admin log |
+| `app_settings.db` | Application settings and integration credentials |
+| `agent_memories.db` | Saved agent memories |
+| `conversations.db` | Chat history, usage log, page views |
+
+Back up **every** `.db` file on the volume. The scripts below do this.
+
+> **Volume name:** Docker prefixes the volume with your project folder name — `chatpsa_cw-data` if you cloned to `~/chatpsa`. Check yours with `docker volume ls`.
 
 ---
 
@@ -17,10 +28,26 @@ set -e
 cd ~/chatpsa
 dow=$(date +%A)
 mkdir -p ~/chatpsabackups
-docker compose exec -T chatpsa cp /data/cw_data.db /data/backup_${dow}.db
-docker cp psa-app:/data/backup_${dow}.db ~/chatpsabackups/cw_data_${dow}.db
-docker compose exec -T chatpsa rm -f /data/backup_${dow}.db
-echo "$(date) — backup complete: cw_data_${dow}.db"
+# SQLite's backup API takes a consistent copy of each database even while the
+# app and sync containers are writing (a plain cp of a live WAL database may
+# not). Runs as appuser so it creates no root-owned files on the volume.
+docker compose exec -T -u appuser chatpsa python - << 'PY'
+import glob, os, shutil, sqlite3
+out = "/data/backup"
+shutil.rmtree(out, ignore_errors=True)
+os.makedirs(out)
+for src in sorted(glob.glob("/data/*.db")):
+    s = sqlite3.connect(src)
+    dst = sqlite3.connect(os.path.join(out, os.path.basename(src)))
+    s.backup(dst)
+    dst.close()
+    s.close()
+    print("backed up", os.path.basename(src))
+PY
+rm -rf ~/chatpsabackups/${dow}
+docker cp psa-app:/data/backup ~/chatpsabackups/${dow}
+docker compose exec -T -u appuser chatpsa rm -rf /data/backup
+echo "$(date) — backup complete: ~/chatpsabackups/${dow}"
 SCRIPT
 chmod +x ~/chatpsa/backup.sh
 ```
@@ -47,43 +74,39 @@ mkdir -p ~/chatpsabackups
 ls -lh ~/chatpsabackups/
 ```
 
-You should see a file like `cw_data_Monday.db`. The day-of-week naming means each day's backup overwrites the same day from the previous week, so you always have the last 7 days without accumulating old files.
+You should see a folder like `Monday/` holding one copy of each database. The day-of-week naming means each day's backup overwrites the same day from the previous week, so you always have the last 7 days without accumulating old files.
 
 The log file at `~/chatpsabackups/backup.log` records each run. If a backup fails, `set -e` stops the script immediately rather than silently continuing.
 
-**Disk space:** The rotating backups keep up to 7 additional copies of the database. Check your database size before enabling automated backups and ensure you have at least 8× that amount free (7 backups + the live copy):
+**Disk space:** The rotating backups keep up to 7 additional copies of the databases. Check their size before enabling automated backups and ensure you have at least 8× that amount free (7 backups + the live copy):
 
 ```bash
-docker compose exec chatpsa ls -lh /data/cw_data.db
+docker compose exec chatpsa sh -c 'ls -lh /data/*.db'
 ```
 
 ---
 
-> **Security note:** The database contains plaintext credentials (Azure, CIPP, Duo, Huntress, ThreatLocker) in the `app_settings` table. Treat backup files with the same care as your `.env` file — do not commit them to version control or store them on shared/public storage.
+> **Security note:** `app_settings.db` contains plaintext credentials (Azure, CIPP, Duo, Huntress, ThreatLocker). Installs upgraded from before settings moved to their own file also keep an older copy in the `app_settings` table of `cw_data.db`. Treat backup files with the same care as your `.env` file — do not commit them to version control or store them on shared/public storage.
 
 ## Manual backup
 
-To take a one-off backup at any time:
-
-```bash
-cd ~/chatpsa
-docker compose exec chatpsa cp /data/cw_data.db /data/backup.db
-docker cp psa-app:/data/backup.db ~/cw_data_backup.db
-docker compose exec chatpsa rm -f /data/backup.db
-```
+To take a one-off backup at any time, run the backup script above. It writes to `~/chatpsabackups/<weekday>/`, replacing that weekday's previous copy.
 
 ---
 
 ## Restoring from backup
 
+`docker compose down` removes the containers, so restore through a temporary container attached to the volume (replace `chatpsa_cw-data` with your volume name and `Monday` with the backup you want):
+
 ```bash
 cd ~/chatpsa
 docker compose down
-docker cp ~/chatpsabackups/cw_data_Monday.db psa-app:/data/cw_data.db
+docker run --rm -v chatpsa_cw-data:/data -v ~/chatpsabackups/Monday:/backup:ro alpine \
+  sh -c 'rm -f /data/*.db-wal /data/*.db-shm && cp /backup/*.db /data/'
 docker compose up -d
 ```
 
-Replace `cw_data_Monday.db` with whichever day's backup you want to restore. The app picks up the restored database on startup — no migration or import step needed.
+The app container fixes file ownership on startup and picks up the restored databases — no migration or import step needed.
 
 ---
 

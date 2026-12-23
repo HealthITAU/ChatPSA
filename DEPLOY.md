@@ -266,7 +266,7 @@ The first user to sign in on a fresh deployment is **automatically granted admin
 
 ### Runtime settings
 
-Many configuration values (app name, helpdesk board, timezone, Claude model, etc.) can be changed live from **Admin → Settings** without redeploying. Environment variables seed the database on first boot; after that, changes made in the admin UI take effect within 30 seconds across all workers.
+Many configuration values (app name, helpdesk board, timezone, Claude model, etc.) can be changed live from **Admin → Settings** without redeploying. After the first sync, set **Your company name** to your own company as named in ConnectWise, so the assistant treats its tickets as internal work. Environment variables seed the database on first boot; after that, changes made in the admin UI take effect within 30 seconds across all workers.
 
 If you prefer environment variables to always be authoritative (e.g. in CI/CD or Docker-managed deployments), set `ENV_OVERRIDE=true` in your `.env` file. When enabled, the admin settings panel is read-only and displays a banner explaining that env vars are in control.
 

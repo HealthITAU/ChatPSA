@@ -350,6 +350,7 @@ def sync_agents(conn: sqlite3.Connection, auth_header: str, orgs: list[dict]) ->
         org_id = str(org.get("id", ""))
         org_name = org.get("name", org_id)
 
+        conn.commit()  # release the write lock before the API call
         try:
             agents = fetch_paginated(
                 "/agents", auth_header, "agents",
@@ -395,6 +396,7 @@ def sync_incidents(conn: sqlite3.Connection, auth_header: str, orgs: list[dict])
         org_id = str(org.get("id", ""))
         org_name = org.get("name", org_id)
 
+        conn.commit()  # release the write lock before the API call
         try:
             incidents = fetch_paginated(
                 "/incident_reports", auth_header, "incident_reports",

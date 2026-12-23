@@ -60,3 +60,6 @@ _backups/
 # ── Stale root-level files from previous development ─────────────────────────
 chatpsa-staging.conf
 nginx.conf
+
+# ── Local, deployment-specific tooling (not part of the product) ────────────
+local/

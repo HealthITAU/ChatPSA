@@ -4,9 +4,15 @@ Provides get_setting() and set_setting() for runtime-configurable values.
 
 Precedence:
   1. If ENV_OVERRIDE=true in the environment, env vars always win.
-  2. Otherwise, the app_settings DB table is the source of truth.
+  2. Otherwise, the app_settings table is the source of truth.
   3. If the DB row is missing (fresh deploy, table not created yet),
      falls back to the env var / hardcoded default silently.
+
+Storage: settings live in their own SQLite file (SETTINGS_DB_PATH,
+app_settings.db), not cw_data.db, so saves never wait on a sync's write lock.
+On first use by the app the rows are copied from the legacy app_settings
+table in cw_data.db (see _migrate_legacy). Until that has happened, readers
+fall back to the legacy table.
 
 The in-process cache has a 30-second TTL so admin changes propagate
 without requiring a restart, while avoiding a DB hit on every request.
@@ -16,8 +22,9 @@ import logging
 import os
 import sqlite3
 import time
+from urllib.parse import quote
 
-from config import DB_PATH
+from config import DB_PATH, SETTINGS_DB_PATH
 
 log = logging.getLogger("chatpsa.settings")
 
@@ -29,7 +36,8 @@ ENV_OVERRIDE = os.environ.get("ENV_OVERRIDE", "").lower() in ("true", "1", "yes"
 
 # ── In-process cache ─────────────────────────────────────────────────────────
 _cache: dict = {}       # key -> value (string)
-_cache_ts: float = 0    # monotonic timestamp of last refresh
+_cache_ts: float = float("-inf")    # monotonic time of last refresh; -inf = never
+                                     # (0 would skip the first refresh within 30s of host boot)
 _CACHE_TTL = 30         # seconds
 
 
@@ -47,20 +55,169 @@ def _mask_identifier(identifier: str) -> str:
     return hashlib.sha256(identifier.encode()).hexdigest()[:12]
 
 
+# ── Settings database ────────────────────────────────────────────────────────
+# Rollback journal, deliberately not WAL. The sync containers run as root and
+# only read settings; in WAL mode a reader can create the -wal/-shm files, and
+# root-owned ones would stop the app (appuser) writing. With a rollback
+# journal only writers create files, and the only writer is the app.
+_MIGRATION_MARKER = "migrated_from_cw_data"
+
+_SETTINGS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key         TEXT PRIMARY KEY,
+        value       TEXT NOT NULL,
+        updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_by  TEXT
+    );
+    CREATE TABLE IF NOT EXISTS settings_meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT
+    );
+"""
+
+
+def _ro_connect(path):
+    """Read-only connection that never creates files."""
+    return sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)
+
+
+def _read_legacy_rows():
+    """Rows of the legacy app_settings table in cw_data.db.
+
+    Returns [] when the file or table does not exist (a fresh install). Any
+    other error is raised: treating a locked or unreadable legacy DB as
+    "empty" would mark the migration done and drop the admin's settings.
+    """
+    if not os.path.exists(DB_PATH):
+        return []
+    conn = _ro_connect(DB_PATH)
+    try:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'"
+        ).fetchone()
+        if not has_table:
+            return []
+        return conn.execute(
+            "SELECT key, value, updated_at, updated_by FROM app_settings").fetchall()
+    finally:
+        conn.close()
+
+
+_UPSERT_SQL = """
+    INSERT INTO app_settings (key, value, updated_at, updated_by)
+    VALUES (?, ?, COALESCE(?, datetime('now')), ?)
+    ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = excluded.updated_at,
+        updated_by = excluded.updated_by
+"""
+# Last write wins: only take a legacy row that changed after ours.
+_UPSERT_IF_NEWER_SQL = _UPSERT_SQL + "    WHERE excluded.updated_at > app_settings.updated_at\n"
+
+_legacy_reconciled = False   # once per process, after the first migration
+
+
+def _migrate_legacy(conn):
+    """Bring legacy settings from cw_data.db into the settings DB.
+
+    First run (no marker): copy every legacy row, then write the marker.
+    BEGIN IMMEDIATE serialises the gunicorn workers, so exactly one copies;
+    the rest see the marker. A read error aborts without the marker, so a
+    transient failure is retried instead of being taken as "no settings".
+
+    Later runs (once per process): copy any legacy row changed more recently
+    than ours. That only happens if the app was rolled back to a version that
+    used the legacy table and a setting was changed there; without this, the
+    next upgrade would silently restore the older value. Best effort — the
+    settings DB is already authoritative, so a read error is only logged.
+    """
+    global _legacy_reconciled
+    marker_sql = "SELECT 1 FROM settings_meta WHERE key = ?"
+    migrated = conn.execute(marker_sql, (_MIGRATION_MARKER,)).fetchone()
+    if migrated and _legacy_reconciled:
+        return
+
+    if migrated:
+        try:
+            rows = _read_legacy_rows()
+        except Exception as e:
+            log.warning("settings: could not check legacy table for newer values: %s", e)
+            _legacy_reconciled = True
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before = conn.total_changes
+            conn.executemany(_UPSERT_IF_NEWER_SQL, rows)
+            changed = conn.total_changes - before
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        if changed:
+            log.warning("settings: took %d value(s) changed in cw_data.db since the "
+                        "migration (was the app rolled back?)", changed)
+        _legacy_reconciled = True
+        return
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not conn.execute(marker_sql, (_MIGRATION_MARKER,)).fetchone():
+            rows = _read_legacy_rows()
+            conn.executemany(_UPSERT_SQL, rows)
+            conn.execute(
+                "INSERT INTO settings_meta (key, value) VALUES (?, datetime('now') || ?)",
+                (_MIGRATION_MARKER, f" ({len(rows)} rows)"))
+            log.info("settings: migrated %d row(s) from cw_data.db to %s",
+                     len(rows), SETTINGS_DB_PATH)
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    _legacy_reconciled = True    # this process just copied everything
+
+
+def connect_settings_db():
+    """Open the settings DB for writing, creating and migrating it if needed.
+
+    For the app process only (set_setting, seed_app_settings). The connection
+    is in autocommit mode; callers wrap writes in BEGIN IMMEDIATE / COMMIT.
+    """
+    os.makedirs(os.path.dirname(SETTINGS_DB_PATH) or ".", exist_ok=True)
+    conn = sqlite3.connect(SETTINGS_DB_PATH, timeout=10, isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.executescript(_SETTINGS_SCHEMA)
+        _migrate_legacy(conn)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _load_settings_rows():
+    """All (key, value) rows: the settings DB once migrated, else legacy."""
+    if os.path.exists(SETTINGS_DB_PATH):
+        conn = _ro_connect(SETTINGS_DB_PATH)
+        try:
+            migrated = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings_meta'"
+            ).fetchone() and conn.execute(
+                "SELECT 1 FROM settings_meta WHERE key = ?", (_MIGRATION_MARKER,)
+            ).fetchone()
+            if migrated:
+                return conn.execute("SELECT key, value FROM app_settings").fetchall()
+        finally:
+            conn.close()
+    return [(r[0], r[1]) for r in _read_legacy_rows()]
+
+
 def _refresh_cache():
     """Reload all settings from the DB into the process cache."""
     global _cache, _cache_ts
     try:
-        if not os.path.exists(DB_PATH):
-            _cache_ts = time.monotonic()
-            return
-        conn = sqlite3.connect(DB_PATH, timeout=5)
-        try:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
-            _cache = {r["key"]: r["value"] for r in rows}
-        finally:
-            conn.close()
+        _cache = dict(_load_settings_rows())
     except Exception as e:
         log.debug("settings cache refresh failed (will use env fallback): %s", e)
     _cache_ts = time.monotonic()
@@ -69,7 +226,9 @@ def _refresh_cache():
 def invalidate_cache():
     """Force the next get_setting() call to re-read from the DB."""
     global _cache_ts
-    _cache_ts = 0
+    # -inf, not 0: monotonic() can be under the TTL shortly after boot,
+    # and 0 would then leave the stale cache in place.
+    _cache_ts = float("-inf")
 
 
 def get_setting(key: str, default: str | None = None) -> str:
@@ -120,6 +279,14 @@ def get_setting_int(key: str, default: int = 0) -> int:
         return default
 
 
+def get_company_name() -> str:
+    """Your own company as named in ConnectWise (company_name), or "" if not set.
+
+    Newlines are collapsed: the value is placed into the agent's system prompt.
+    """
+    return " ".join((get_setting("company_name", "") or "").split())
+
+
 def get_setting_list(key: str) -> list[str]:
     """Convenience: read a comma-separated setting as a list of stripped strings."""
     raw = get_setting(key, "")
@@ -150,35 +317,42 @@ def set_setting(key: str, value: str, updated_by: str = ""):
         return True
 
     try:
-        with sqlite3.connect(DB_PATH, timeout=10) as conn:
-            conn.execute("PRAGMA busy_timeout=5000")
+        conn = connect_settings_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                # When rotating the Azure client secret, save the old value as
+                # a fallback so auth keeps working during the transition window.
+                if key == "azure_client_secret" and value != SECRET_MASK:
+                    old_row = conn.execute(
+                        "SELECT value FROM app_settings WHERE key = ?",
+                        (key,)
+                    ).fetchone()
+                    if old_row and old_row[0] and old_row[0] != value:
+                        conn.execute("""
+                            INSERT INTO app_settings (key, value, updated_at, updated_by)
+                            VALUES (?, ?, datetime('now'), ?)
+                            ON CONFLICT(key) DO UPDATE SET
+                                value = excluded.value,
+                                updated_at = excluded.updated_at,
+                                updated_by = excluded.updated_by
+                        """, ("azure_client_secret_previous", old_row[0], updated_by))
 
-            # When rotating the Azure client secret, save the old value as
-            # a fallback so auth keeps working during the transition window.
-            if key == "azure_client_secret" and value != SECRET_MASK:
-                old_row = conn.execute(
-                    "SELECT value FROM app_settings WHERE key = ?",
-                    (key,)
-                ).fetchone()
-                if old_row and old_row[0] and old_row[0] != value:
-                    conn.execute("""
-                        INSERT INTO app_settings (key, value, updated_at, updated_by)
-                        VALUES (?, ?, datetime('now'), ?)
-                        ON CONFLICT(key) DO UPDATE SET
-                            value = excluded.value,
-                            updated_at = excluded.updated_at,
-                            updated_by = excluded.updated_by
-                    """, ("azure_client_secret_previous", old_row[0], updated_by))
-
-            conn.execute("""
-                INSERT INTO app_settings (key, value, updated_at, updated_by)
-                VALUES (?, ?, datetime('now'), ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_at = excluded.updated_at,
-                    updated_by = excluded.updated_by
-            """, (key, value, updated_by))
-            conn.commit()
+                conn.execute("""
+                    INSERT INTO app_settings (key, value, updated_at, updated_by)
+                    VALUES (?, ?, datetime('now'), ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at,
+                        updated_by = excluded.updated_by
+                """, (key, value, updated_by))
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
         invalidate_cache()
         # Don't log secret values
         display_val = "••••••••" if meta.get("type") == "secret" else value[:100]
@@ -238,6 +412,7 @@ def get_all_settings() -> list[dict]:
             "default": meta.get("default", ""),
             "validate": meta.get("validate"),
             "help_url": help_url,
+            "optional": bool(meta.get("optional")),
         }
         if auto_detected:
             entry["auto_detected"] = True

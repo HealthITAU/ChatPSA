@@ -48,7 +48,7 @@ docker compose up -d --build
 
 ### After updating
 
-1. **Check for new settings** — new releases may add optional settings to Admin → Settings. Review the [changelog](/changelog) or `.env.example` for additions.
+1. **Check for new settings** — new releases may add optional settings to Admin → Settings. Review the [changelog](/changelog) or `.env.example` for additions. To hear about new releases, turn on **Check for updates** (see [Update notices](administration.md#update-notices)).
 2. **Review container logs** — confirm the app started cleanly:
    ```bash
    docker compose logs psa-app --tail 20
@@ -70,6 +70,8 @@ docker compose up -d --build
 ```
 
 To return to the latest version afterward: `git checkout main && git pull && docker compose up -d --build`.
+
+> **Settings and rollbacks:** Settings are stored in `app_settings.db`. Versions before that change kept them in `cw_data.db`, and the first start of a newer version copies them across. If you roll back to an older version, it shows your settings as they were at the upgrade; anything saved since then isn't visible there. Settings you change while rolled back are picked up again when you return to the latest version (the most recent change wins).
 
 ---
 

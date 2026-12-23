@@ -914,6 +914,7 @@ def sync_agreements(config, conn):
         # Fetch additions for each agreement
         aid = a.get("id")
         if aid:
+            conn.commit()  # release the write lock before the API call
             additions = api_get(config, f"finance/agreements/{aid}/additions")
             for aa in additions:
                 try:
@@ -1105,6 +1106,9 @@ def _notes_synced_recently(conn, hours=12):
         return False
 
 
+NOTES_MAX_CONSECUTIVE_FAILURES = 10
+
+
 def sync_ticket_notes(config, conn):
     """Sync notes for recent/open tickets only.
 
@@ -1137,28 +1141,46 @@ def sync_ticket_notes(config, conn):
     ).fetchall()]
     print(f"  Fetching notes for {len(ticket_ids)} recent tickets...")
 
+    # Fetch, write, commit — one ticket at a time, so the write lock is never
+    # held across the next API call. (Committing every N rows instead kept it
+    # held across many per-ticket calls, blocking the app and other syncs.)
     total = 0
-    batch = 0
+    failed = 0
+    consecutive_failures = 0
     for ticket_id in ticket_ids:
-        notes = api_get(
-            config,
-            f"service/tickets/{ticket_id}/notes",
-            {"orderBy": "dateCreated asc"},
-        )
+        try:
+            notes = api_get(
+                config,
+                f"service/tickets/{ticket_id}/notes",
+                {"orderBy": "dateCreated asc"},
+            )
+        except Exception as e:
+            # One bad ticket (e.g. deleted or merged in CW since the ticket
+            # sync) used to abort the whole run, leaving every remaining
+            # ticket's notes stale until the next run. Skip it and carry on,
+            # but stop if calls keep failing: that is an outage, not a ticket.
+            failed += 1
+            consecutive_failures += 1
+            print(f"  Warning: notes for ticket {ticket_id} failed: {e}", file=sys.stderr)
+            if consecutive_failures >= NOTES_MAX_CONSECUTIVE_FAILURES:
+                raise RuntimeError(f"Notes sync stopped after {consecutive_failures} failed "
+                                   f"tickets in a row (last: {e})") from e
+            continue
+        consecutive_failures = 0
+        rows = []
         for n in notes:
             try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO ticket_notes VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    extract_ticket_note(n, ticket_id),
-                )
-                total += 1
-                batch += 1
-                batch = _batch_commit(conn, batch)
+                rows.append(extract_ticket_note(n, ticket_id))
             except Exception as e:
                 print(f"  Warning: Skipped note {n.get('id')} on ticket {ticket_id}: {e}", file=sys.stderr)
+        if rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO ticket_notes VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+            conn.commit()
+            total += len(rows)
 
-    conn.commit()
-    print(f"  Stored {total} notes across {len(ticket_ids)} tickets")
+    print(f"  Stored {total} notes across {len(ticket_ids)} tickets"
+          + (f" ({failed} ticket(s) skipped after errors)" if failed else ""))
     return total, True  # (count, actually_synced)
 
 

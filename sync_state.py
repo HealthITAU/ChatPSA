@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
     entity              TEXT NOT NULL,
     last_started_at     TEXT,
     last_completed_at   TEXT,
-    last_status         TEXT,           -- 'running' | 'ok' | 'error'
+    last_status         TEXT,           -- 'running' | 'ok' | 'error' | 'interrupted'
     last_error          TEXT,
     last_record_count   INTEGER,
     last_duration_sec   REAL,
@@ -54,8 +54,41 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_swept_sources = set()   # per process: each sync run is its own process
+
+
+def _sweep_interrupted(conn, source):
+    """Close out "running" rows left by an earlier run of this source.
+
+    A run that crashed or was stopped mid-sync never records its finish, so
+    its row says "running" forever, e.g. cipp_policies, which stays that way
+    when policy sync is later switched off. A new run of the same source means
+    the old one is over. Done once per process, before its first entity.
+
+    The status is 'interrupted', not 'error': it is not a failure, and an
+    entity whose sync is now switched off never runs again to replace the
+    row, so 'error' would leave the source permanently red. Rows marked
+    'error' with this message by the first version of this sweep are
+    converted too.
+    """
+    if source in _swept_sources:
+        return
+    _swept_sources.add(source)
+    n = conn.execute("""
+        UPDATE sync_state
+           SET last_status = 'interrupted',
+               last_error  = 'Interrupted: an earlier run did not finish (container stopped or crashed mid-sync)'
+         WHERE source = ?
+           AND (last_status = 'running'
+                OR (last_status = 'error' AND last_error LIKE 'Interrupted:%'))
+    """, (source,)).rowcount
+    if n:
+        conn.commit()
+
+
 def record_started(conn, source, entity):
     """Mark an entity sync as in-progress."""
+    _sweep_interrupted(conn, source)
     conn.execute("""
         INSERT INTO sync_state (source, entity, last_started_at, last_status)
         VALUES (?, ?, ?, 'running')

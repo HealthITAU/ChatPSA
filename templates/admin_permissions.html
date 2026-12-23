@@ -20,6 +20,12 @@
             --success: #34d399;
             --warning: #fbbf24;
             --error: #f87171;
+            /* Unsaved mapping edits: solid blue so they stand out from the
+               purple accent used everywhere else. */
+            --unsaved: #3b82f6;
+            --unsaved-text: #60a5fa;
+            --unsaved-bar-bg: #3b82f6;
+            --unsaved-bar-text: #ffffff;
         }
         [data-theme="light"] {
             --bg: #f5f6f8;
@@ -32,6 +38,11 @@
             --success: #16a369;
             --warning: #d97706;
             --error: #dc2626;
+            /* A shade darker than dark mode's blue, for contrast on white. */
+            --unsaved: #2563eb;
+            --unsaved-text: #2563eb;
+            --unsaved-bar-bg: #2563eb;
+            --unsaved-bar-text: #ffffff;
         }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -235,6 +246,7 @@
         @media (max-width: 768px) {
             .setting-row { grid-template-columns: 1fr; gap: 6px; }
             .setting-error { grid-column: 1; }
+            .setting-warning { grid-column: 1; }
         }
         .setting-label { font-size: 13px; font-weight: 600; }
         .setting-desc { font-size: 11px; color: var(--text-muted); margin-top: 3px; line-height: 1.4; }
@@ -265,6 +277,8 @@
         .setting-saved { font-size: 11px; color: var(--success); min-width: 80px; text-align: center; display: inline-block; }
         .setting-input.invalid { border-color: var(--danger, #ef4444); }
         .setting-error { font-size: 11px; color: var(--danger, #ef4444); margin-top: 3px; grid-column: 2; }
+        .setting-warning { font-size: 11px; color: var(--warning); margin-top: 3px; grid-column: 2; }
+        .setting-warning:empty { display: none; }
         .setting-auto-detected { font-size: 11px; color: var(--accent); margin-top: 3px; grid-column: 2; font-style: italic; }
         .setting-test { background: transparent; color: var(--accent); border: 1px solid var(--accent);
             border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
@@ -344,36 +358,54 @@
         }
         .mapping-company-name { font-weight: 600; font-size: 14px; }
         .mapping-company-id { font-size: 10px; color: var(--text-muted); font-family: monospace; }
-        .mapping-services { display: flex; flex-wrap: wrap; gap: 8px; }
-        .mapping-service {
-            display: flex; flex-direction: column; gap: 4px;
-            padding: 8px 10px; background: var(--bg); border: 1px solid var(--border);
-            border-radius: 6px; font-size: 12px; flex: 1; min-width: 200px;
+        /* Grid, not flex-wrap: each box gets an equal share and nothing inside
+           can push past it. min-width: 0 lets long names shrink and ellipsise. */
+        .mapping-services {
+            display: grid; gap: 8px;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
         }
+        .mapping-service {
+            display: flex; flex-direction: column; gap: 6px; min-width: 0;
+            padding: 8px 10px; background: var(--bg); border: 1px solid var(--border);
+            border-radius: 6px; font-size: 12px;
+        }
+        .mapping-service.changed { border-color: var(--unsaved); }
         .mapping-service-top {
-            display: flex; align-items: center; gap: 6px;
+            display: flex; align-items: center; gap: 6px; min-width: 0;
+        }
+        .mapping-unsaved {
+            margin-left: auto; font-size: 9px; font-weight: 600; text-transform: uppercase;
+            color: var(--unsaved-text); white-space: nowrap;
         }
         .mapping-suggestion {
-            display: flex; align-items: center; gap: 6px;
+            display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
             padding: 4px 8px; background: rgba(108,99,255,0.06);
             border: 1px dashed rgba(108,99,255,0.3); border-radius: 4px;
             font-size: 11px; color: var(--text-muted);
         }
         .mapping-suggestion .sug-name { color: var(--text); font-weight: 500; }
         .mapping-suggestion .btn-accept {
-            margin-left: auto; padding: 2px 10px; font-size: 10px;
+            padding: 2px 10px; font-size: 10px;
         }
         .mapping-service select,
         .mapping-service input[type="text"] {
             background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
-            padding: 3px 6px; color: var(--text); font-size: 12px; min-width: 200px;
+            padding: 4px 6px; color: var(--text); font-size: 12px;
+            width: 100%; min-width: 0; box-sizing: border-box;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
         .mapping-service select:focus,
         .mapping-service input[type="text"]:focus { outline: none; border-color: var(--accent); }
         .mapping-service-label {
             font-weight: 600; font-size: 11px; color: var(--text-muted);
             text-transform: uppercase; white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis; min-width: 0;
         }
+        .mapping-suggestion .sug-name {
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+            flex: 1 1 120px;
+        }
+        .mapping-suggestion .mapping-badge { white-space: nowrap; }
         .mapping-badge {
             display: inline-block; font-size: 9px; font-weight: 600;
             text-transform: uppercase; padding: 2px 6px; border-radius: 4px;
@@ -396,13 +428,31 @@
             transition: all 0.15s;
         }
         .btn-ignore:hover { background: rgba(150,150,150,0.1); border-color: var(--text-muted); }
-        .btn-save-mapping {
-            background: var(--accent); color: #fff; border: none; border-radius: 4px;
-            padding: 3px 10px; font-size: 10px; font-weight: 600; cursor: pointer;
-            transition: all 0.15s; display: none;
+        /* Unsaved-changes bar: sticks to the bottom of the window while the
+           mappings list scrolls under it. */
+        .mapping-savebar {
+            /* Just above the fixed AGPL footer (_nav.html), which would
+               otherwise cover it. */
+            position: sticky; bottom: calc(var(--agpl-footer-height, 0px) + 8px); z-index: 20;
+            display: flex; align-items: center; gap: 10px;
+            margin-top: 12px; padding: 10px 14px;
+            background: var(--unsaved-bar-bg); color: var(--unsaved-bar-text);
+            border: 1px solid var(--unsaved); border-radius: 8px;
+            box-shadow: 0 6px 24px rgba(0,0,0,0.35); font-size: 13px; font-weight: 500;
         }
-        .btn-save-mapping:hover { opacity: 0.9; }
-        .suggestion-actions { display: flex; gap: 4px; margin-left: 4px; }
+        .mapping-savebar[hidden] { display: none; }
+        .mapping-savebar-text { margin-right: auto; }
+        .btn-save-mappings {
+            background: var(--accent); color: #fff; border: none; border-radius: 6px;
+            padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        .btn-save-mappings:hover { opacity: 0.9; }
+        /* The bar is solid blue, so invert its buttons. */
+        .mapping-savebar .btn-save-mappings { background: #fff; color: #1d4ed8; }
+        .mapping-savebar .btn-dismiss-all { border-color: rgba(255,255,255,0.7); color: #fff; }
+        .mapping-savebar .btn-dismiss-all:hover { background: rgba(255,255,255,0.12); }
+        .btn-save-mappings:disabled { opacity: 0.5; cursor: not-allowed; }
+        .suggestion-actions { display: flex; gap: 4px; margin-left: auto; }
         .btn-accept, .btn-reject {
             background: none; border: 1px solid var(--border); border-radius: 4px;
             padding: 1px 8px; font-size: 10px; cursor: pointer; transition: all 0.15s;
@@ -492,6 +542,8 @@
         }
         .sync-entity-status.ok { background: var(--success); }
         .sync-entity-status.error { background: var(--error); }
+        .sync-entity-status.interrupted { background: var(--warning); }
+        .sync-entity-note { font-size: 11px; color: var(--text-muted); margin: -2px 0 6px 14px; }
 
         .btn-sync-now {
             display: inline-flex; align-items: center; gap: 6px;
@@ -724,6 +776,11 @@
         </div>
         <div id="mappingsContainer">
             <div class="empty-state">Loading mappings...</div>
+        </div>
+        <div class="mapping-savebar" id="mappingSavebar" hidden>
+            <span class="mapping-savebar-text" id="mappingSavebarText"></span>
+            <button class="btn-dismiss-all toolbar-btn" id="mappingDiscard" type="button">Discard</button>
+            <button class="btn-save-mappings" id="mappingSaveAll" type="button">Save changes</button>
         </div>
     </div>
 
@@ -1365,7 +1422,8 @@
             groupOrder.forEach(function(g) {
                 var allSet = true, hasSecrets = false;
                 groups[g].forEach(function(s) {
-                    if (s.type === 'secret') { hasSecrets = true; if (!s.has_value) allSet = false; }
+                    // Optional secrets (e.g. Previous Client Secret) don't count towards "Configured".
+                    if (s.type === 'secret' && !s.optional) { hasSecrets = true; if (!s.has_value) allSet = false; }
                 });
                 groupStatus[g] = { allSet: allSet, hasSecrets: hasSecrets };
                 if (hasSecrets) { integrationGroups.push(g); }
@@ -1398,6 +1456,7 @@
                     row += '<div class="setting-auto-detected">Auto-detected via Graph API</div>';
                 }
                 row += '<div class="setting-error" id="setting-err-' + s.key + '"></div>';
+                row += '<div class="setting-warning" id="setting-warn-' + s.key + '"></div>';
                 row += '</div>';
                 return row;
             }
@@ -1458,6 +1517,41 @@
             }
 
             settingsContainer.innerHTML = html;
+            checkTokenBudget();
+        }
+
+        // ── Claude 5+ token budget warning ──
+        // Claude 5 and later models think before answering, and that thinking
+        // counts against max_tokens. At 4096 it can use the whole budget and
+        // cut a tool call off mid-way, so warn (don't block) below 8192.
+        var MIN_TOKENS_FOR_THINKING = 8192;
+
+        function isThinkingModel(id) {
+            var m = /^claude-(?:sonnet|haiku|opus)-(\d+)/.exec(id || '');
+            return !!m && parseInt(m[1], 10) >= 5;
+        }
+
+        function checkTokenBudget() {
+            var modelEl = document.getElementById('setting-claude_model');
+            var tokensEl = document.getElementById('setting-claude_max_tokens');
+            if (!modelEl || !tokensEl) return;
+            var tokens = parseInt(tokensEl.value.trim(), 10);
+            var warn = isThinkingModel(modelEl.value.trim())
+                && !isNaN(tokens) && tokens < MIN_TOKENS_FOR_THINKING;
+            var msgs = {
+                claude_model: warn
+                    ? '⚠ Claude 5 models need Max response tokens of at least '
+                      + MIN_TOKENS_FOR_THINKING + ' (currently ' + tokens + ').'
+                    : '',
+                claude_max_tokens: warn
+                    ? '⚠ Claude 5 models think before answering, and that uses this budget. '
+                      + 'Set at least ' + MIN_TOKENS_FOR_THINKING + ' or answers may be cut off.'
+                    : ''
+            };
+            Object.keys(msgs).forEach(function(k) {
+                var el = document.getElementById('setting-warn-' + k);
+                if (el) el.textContent = msgs[k];
+            });
         }
 
         // ── Client-side validation ──
@@ -1497,6 +1591,8 @@
                     error = 'Must be one of: ' + rules.choices.join(', ') + '.';
             }
 
+            if (key === 'claude_model' || key === 'claude_max_tokens') checkTokenBudget();
+
             var errEl = document.getElementById('setting-err-' + key);
             if (error) {
                 input.classList.add('invalid');
@@ -1531,6 +1627,12 @@
             .then(function(r) { return r.json(); })
             .then(function(data) {
                 if (data.ok) {
+                    // Server-side warnings for a saved value (e.g. a company
+                    // name with no exact ConnectWise match). "" clears it.
+                    var warnEl = document.getElementById('setting-warn-' + key);
+                    if (warnEl && data.warning !== undefined) {
+                        warnEl.textContent = data.warning ? '⚠ ' + data.warning : '';
+                    }
                     actionEl.innerHTML = '<span class="setting-saved">Saved</span>';
                     setTimeout(function() {
                         actionEl.innerHTML =
@@ -1763,7 +1865,11 @@
                     var label = SOURCE_TABLE_LABELS[t] || t;
                     // Check for entity-level errors
                     var entityRow = srcEntities.find(function(e) { return e.entity === t; });
-                    var statusClass = entityRow && entityRow.last_status === 'error' ? 'error' : 'ok';
+                    // 'interrupted' (an earlier run never finished) is not a
+                    // failure: amber dot, and it doesn't turn the source red.
+                    var statusClass = !entityRow ? 'ok'
+                        : entityRow.last_status === 'error' ? 'error'
+                        : entityRow.last_status === 'interrupted' ? 'interrupted' : 'ok';
 
                     html += '<div class="sync-entity-row">';
                     html += '<span class="sync-entity-name">';
@@ -1774,6 +1880,9 @@
 
                     if (entityRow && entityRow.last_status === 'error' && entityRow.last_error) {
                         html += '<div class="sync-entity-error">' + esc(entityRow.last_error) + '</div>';
+                    } else if (statusClass === 'interrupted') {
+                        html += '<div class="sync-entity-note">Last run did not finish. ' +
+                                'It clears on the next sync; if this sync is switched off, it stays.</div>';
                     }
                 });
                 html += '</div>';
@@ -1834,6 +1943,9 @@
     var suggestionsData = null;
     var mappingFilter = 'all';
     var svcFilter = null; // null = all services
+    // Unsaved edits, keyed "companyId:service" -> new target id ("" = none).
+    // Kept outside the DOM so re-rendering (search, filters) doesn't lose them.
+    var pendingMappings = {};
 
     function loadMappings() {
         Promise.all([
@@ -2036,38 +2148,46 @@
                 var t = targets[svc];
                 var currentVal = (c.mapping && c.mapping[t.column]) || '';
                 var sug = suggestion && suggestion[svc];
+                var pendKey = c.id + ':' + svc;
+                var changed = Object.prototype.hasOwnProperty.call(pendingMappings, pendKey);
+                var shownVal = changed ? pendingMappings[pendKey] : currentVal;
 
-                html += '<div class="mapping-service">';
+                html += '<div class="mapping-service' + (changed ? ' changed' : '') + '">';
                 html += '<div class="mapping-service-top">';
                 var svcMapped = !!(c.mapping && c.mapping[t.column]);
                 html += '<span class="svc-dot ' + (svcMapped ? 'mapped' : 'unmapped') + '"></span>';
-                html += '<span class="mapping-service-label">' + esc(t.label) + '</span>';
+                html += '<span class="mapping-service-label" title="' + esc(t.label) + '">' + esc(t.label) + '</span>';
+                if (changed) html += '<span class="mapping-unsaved">Unsaved</span>';
+                html += '</div>';
 
                 if (t.freetext) {
-                    html += '<input type="text" value="' + esc(currentVal) + '" ' +
+                    html += '<input type="text" value="' + esc(shownVal) + '" ' +
                             'placeholder="Enter ID..." ' +
                             'data-company="' + c.id + '" data-service="' + esc(svc) + '" ' +
                             'data-original="' + esc(currentVal) + '">';
                 } else {
-                    html += '<select data-company="' + c.id + '" data-service="' + esc(svc) + '" ' +
-                            'data-original="' + esc(currentVal) + '">';
-                    html += '<option value="">— None —</option>';
+                    var selectedName = '';
+                    var opts = '<option value="">— None —</option>';
                     (t.items || []).forEach(function(item) {
-                        var selected = item.id === currentVal ? ' selected' : '';
-                        html += '<option value="' + esc(item.id) + '"' + selected + '>' + esc(item.name) + '</option>';
+                        var isSel = item.id === shownVal;
+                        if (isSel) selectedName = item.name;
+                        opts += '<option value="' + esc(item.id) + '"' + (isSel ? ' selected' : '') + '>' + esc(item.name) + '</option>';
                     });
-                    html += '</select>';
+                    // title: the full name on hover when the box truncates it
+                    html += '<select data-company="' + c.id + '" data-service="' + esc(svc) + '" ' +
+                            'data-original="' + esc(currentVal) + '" title="' + esc(selectedName) + '">' +
+                            opts + '</select>';
                 }
-                html += '<button class="btn-save-mapping" data-save-company="' + c.id + '" data-save-service="' + esc(svc) + '">Save</button>';
-                html += '</div>';
 
-                if (sug && !currentVal && !isDismissed(c.id, svc)) {
+                if (sug && !shownVal && !isDismissed(c.id, svc)) {
                     var sugName = sug.name || sug.id;
                     html += '<div class="mapping-suggestion">';
                     html += '<span class="mapping-badge suggested">' + Math.round(sug.score * 100) + '% match</span> ';
                     html += '<span class="sug-name">' + esc(sugName) + '</span>';
+                    html += '<span class="suggestion-actions">';
                     html += '<button class="btn-accept" data-company="' + c.id + '" data-service="' + esc(svc) + '" data-target="' + esc(sug.id).replace(/"/g, '&quot;') + '">Accept</button>';
                     html += '<button class="btn-reject" data-dismiss="1" data-company="' + c.id + '" data-service="' + esc(svc) + '">Decline</button>';
+                    html += '</span>';
                     html += '</div>';
                 }
 
@@ -2114,34 +2234,12 @@
             });
         });
 
-        // Show/hide Save button when dropdown or input value changes
+        // Track edits as pending; they are saved together from the save bar.
         container.querySelectorAll('select[data-company], input[data-company]').forEach(function(el) {
-            el.addEventListener('change', function() {
-                var saveBtn = el.parentElement.querySelector('.btn-save-mapping');
-                if (saveBtn) saveBtn.style.display = (el.value !== el.dataset.original) ? 'inline-block' : 'none';
-            });
-            el.addEventListener('input', function() {
-                var saveBtn = el.parentElement.querySelector('.btn-save-mapping');
-                if (saveBtn) saveBtn.style.display = (el.value !== el.dataset.original) ? 'inline-block' : 'none';
-            });
+            el.addEventListener('change', function() { markPending(el); });
+            el.addEventListener('input', function() { markPending(el); });
         });
-
-        // Save button click
-        container.querySelectorAll('.btn-save-mapping').forEach(function(btn) {
-            btn.addEventListener('click', function() {
-                if (btn.disabled) return;
-                btn.disabled = true;
-                btn.textContent = 'Saving...';
-                var top = btn.closest('.mapping-service-top');
-                var input = top && top.querySelector('select, input');
-                if (input) {
-                    saveMapping(btn.dataset.saveCompany, btn.dataset.saveService, input.value);
-                } else {
-                    btn.disabled = false;
-                    btn.textContent = 'Save';
-                }
-            });
-        });
+        updateSavebar();
 
         // Show/hide toolbar buttons based on whether any suggestions are visible
         var visibleSuggestions = container.querySelectorAll('.btn-accept[data-target]');
@@ -2154,6 +2252,72 @@
         autoBtn.style.display = exactCount > 0 ? '' : 'none';
         if (exactCount > 0) autoBtn.textContent = 'Auto-map ' + exactCount + ' Exact Match' + (exactCount === 1 ? '' : 'es');
     }
+
+    // ── Unsaved edits and the save bar ──
+    function markPending(el) {
+        var key = el.dataset.company + ':' + el.dataset.service;
+        var box = el.closest('.mapping-service');
+        var top = box && box.querySelector('.mapping-service-top');
+        var changed = el.value !== el.dataset.original;
+        if (changed) pendingMappings[key] = el.value;
+        else delete pendingMappings[key];
+        if (box) box.classList.toggle('changed', changed);
+        var tag = top && top.querySelector('.mapping-unsaved');
+        if (changed && top && !tag) {
+            tag = document.createElement('span');
+            tag.className = 'mapping-unsaved';
+            tag.textContent = 'Unsaved';
+            top.appendChild(tag);
+        } else if (!changed && tag) {
+            tag.remove();
+        }
+        if (el.tagName === 'SELECT') {
+            var opt = el.options[el.selectedIndex];
+            el.title = opt && opt.value ? opt.text : '';
+        }
+        updateSavebar();
+    }
+
+    function updateSavebar() {
+        var n = Object.keys(pendingMappings).length;
+        var bar = document.getElementById('mappingSavebar');
+        if (!bar) return;
+        bar.hidden = n === 0;
+        document.getElementById('mappingSavebarText').textContent =
+            n + ' unsaved mapping change' + (n === 1 ? '' : 's');
+    }
+
+    function clearPending(items) {
+        items.forEach(function(item) { delete pendingMappings[item.company_id + ':' + item.service]; });
+    }
+
+    document.getElementById('mappingSaveAll').addEventListener('click', function() {
+        var items = Object.keys(pendingMappings).map(function(key) {
+            var i = key.indexOf(':');
+            return {company_id: key.slice(0, i), service: key.slice(i + 1), target_id: pendingMappings[key]};
+        });
+        if (!items.length) return;
+        var btn = this;
+        btn.disabled = true;
+        btn.textContent = 'Saving...';
+        bulkAccept(items, 'edits', function() {
+            btn.disabled = false;
+            btn.textContent = 'Save changes';
+        });
+    });
+
+    document.getElementById('mappingDiscard').addEventListener('click', function() {
+        pendingMappings = {};
+        renderMappings();
+    });
+
+    // Warn before leaving the page with unsaved mapping edits.
+    window.addEventListener('beforeunload', function(e) {
+        if (Object.keys(pendingMappings).length) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
 
     // ── Dismissed suggestions (persisted to sessionStorage) ──
     var DISMISSED_KEY = 'chatpsa_dismissed_suggestions';
@@ -2202,6 +2366,7 @@
                     if (!co.mapping) co.mapping = {};
                     co.mapping[mappingsData.targets[service].column] = targetId || null;
                 }
+                clearPending([{company_id: companyId, service: service}]);
                 renderMappings();
             } else {
                 alert('Failed: ' + (data.error || 'unknown'));
@@ -2231,7 +2396,7 @@
         return items;
     }
 
-    function bulkAccept(items, label) {
+    function bulkAccept(items, label, done) {
         if (!items.length) return;
         var indicator = document.getElementById('savingIndicator');
         indicator.classList.add('visible');
@@ -2252,12 +2417,26 @@
                         co.mapping[mappingsData.targets[item.service].column] = item.target_id || null;
                     }
                 });
+                clearPending(items);
                 renderMappings();
             } else {
-                alert('Bulk save failed: ' + (data.error || 'unknown'));
+                var msg = 'Save failed: ' + (data.error || 'unknown');
+                if (data.errors && data.errors.length) {
+                    msg += '\n\n' + data.errors.slice(0, 8).map(function(e) {
+                        var co = mappingsData.companies.find(function(c) { return c.id == e.company_id; });
+                        var label = (mappingsData.targets[e.service] || {}).label || e.service;
+                        return '• ' + (co ? co.name : 'Company ' + e.company_id) + ', ' + label + ': ' + e.error;
+                    }).join('\n') + (data.errors.length > 8 ? '\n…and ' + (data.errors.length - 8) + ' more' : '');
+                }
+                alert(msg + '\n\nYour changes are still here.');
             }
+            if (done) done();
         })
-        .catch(function() { indicator.classList.remove('visible'); alert('Network error'); });
+        .catch(function() {
+            indicator.classList.remove('visible');
+            alert('Network error (your changes are still here)');
+            if (done) done();
+        });
     }
 
     function acceptAllForCompany(companyId) {
@@ -2336,6 +2515,13 @@
                 if (co) {
                     if (!co.mapping) co.mapping = {};
                     co.mapping.mapping_ignored = ignored ? 1 : 0;
+                }
+                if (ignored) {
+                    // An ignored company drops out of the default view; don't
+                    // keep (and later save) edits the admin can no longer see.
+                    Object.keys(pendingMappings).forEach(function(key) {
+                        if (key.split(':')[0] === String(companyId)) delete pendingMappings[key];
+                    });
                 }
                 renderMappings();
             } else {
